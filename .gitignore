@@ -1,0 +1,15 @@
+# Blender
+__pycache__/
+*.pyc
+*.blend1
+*.blend2
+
+# Godot preview
+.godot/
+*.import
+export_presets.cfg
+
+# Build output
+build/
+dist/
+*.zip
