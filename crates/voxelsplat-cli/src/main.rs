@@ -1,0 +1,254 @@
+use std::{env, fs, process::ExitCode, time::Instant};
+
+use serde_json::json;
+use voxelsplat_contract::Scene;
+use voxelsplat_core::{
+    batch::{pack_sheet, render_frames},
+    png_io,
+    render::{render, render_passes},
+    scene::{VoxelScene, build_voxel_scene},
+};
+
+const USAGE: &str = "usage:
+  voxelsplat-cli validate <scene.json>
+  voxelsplat-cli inspect  <scene.json>
+  voxelsplat-cli render   <scene.json> -o <out.png> [--scale N] [--json <meta.json>] [--passes <prefix>]
+  voxelsplat-cli sheet    <scene.json>... -o <sheet.png> [--columns N] [--threads N] [--scale N]
+                          (also writes <sheet>.json with per-frame placement)
+  voxelsplat-cli bench    <scene.json> [--iterations N] [--threads N]
+  voxelsplat-cli <scene.json>            (same as validate)";
+
+fn load(path: &str) -> Result<Scene, String> {
+    let input = fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let scene: Scene =
+        serde_json::from_str(&input).map_err(|e| format!("invalid scene {path}: {e}"))?;
+    scene
+        .validate()
+        .map_err(|e| format!("invalid scene {path}: {e}"))?;
+    Ok(scene)
+}
+
+#[derive(Default)]
+struct Options {
+    positional: Vec<String>,
+    output: Option<String>,
+    json: Option<String>,
+    passes: Option<String>,
+    scale: Option<u32>,
+    columns: Option<u32>,
+    threads: Option<usize>,
+    iterations: Option<usize>,
+}
+
+fn number<T: std::str::FromStr>(flag: &str, value: Option<&String>) -> Result<T, String> {
+    value
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| format!("{flag} needs a numeric value"))
+}
+
+fn parse(args: &[String]) -> Result<Options, String> {
+    let mut o = Options::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-o" | "--output" => o.output = Some(it.next().ok_or("-o needs a path")?.clone()),
+            "--json" => o.json = Some(it.next().ok_or("--json needs a path")?.clone()),
+            "--passes" => o.passes = Some(it.next().ok_or("--passes needs a prefix")?.clone()),
+            "--scale" => {
+                let v: u32 = number("--scale", it.next())?;
+                if !(1..=64).contains(&v) {
+                    return Err("--scale must be in 1..=64".into());
+                }
+                o.scale = Some(v);
+            }
+            "--columns" => o.columns = Some(number("--columns", it.next())?),
+            "--threads" => o.threads = Some(number("--threads", it.next())?),
+            "--iterations" => o.iterations = Some(number("--iterations", it.next())?),
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown argument {flag:?}\n{USAGE}"));
+            }
+            _ => o.positional.push(arg.clone()),
+        }
+    }
+    Ok(o)
+}
+
+fn write_png(path: &str, image: &voxelsplat_core::render::Image) -> Result<(), String> {
+    let bytes = png_io::encode(image).map_err(|e| e.to_string())?;
+    fs::write(path, bytes).map_err(|e| format!("could not write {path}: {e}"))
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    let (command, rest) = match args.first().map(String::as_str) {
+        Some("validate" | "inspect" | "render" | "sheet" | "bench") => {
+            (args[0].as_str(), &args[1..])
+        }
+        Some(_) => ("validate", args),
+        None => return Err(USAGE.to_owned()),
+    };
+    let opts = parse(rest)?;
+    let first = opts.positional.first().ok_or(USAGE)?;
+
+    if command == "sheet" {
+        let mut scenes = Vec::new();
+        let mut settings = None;
+        for path in &opts.positional {
+            let scene = load(path)?;
+            settings.get_or_insert_with(|| scene.render_settings());
+            scenes.push(build_voxel_scene(&scene).map_err(|e| format!("{path}: {e}"))?);
+        }
+        let out = opts.output.ok_or("sheet needs -o <sheet.png>")?;
+        let frames = render_frames(&scenes, &settings.unwrap(), opts.threads.unwrap_or(0));
+        let sheet = pack_sheet(&frames, opts.columns.unwrap_or(frames.len() as u32));
+        let scale = opts.scale.unwrap_or(1);
+        write_png(&out, &sheet.image.scaled(scale))?;
+        let meta = json!({
+            "image": { "width": sheet.image.width * scale, "height": sheet.image.height * scale },
+            "scale": scale,
+            "cell": { "width": sheet.cell_width * scale, "height": sheet.cell_height * scale },
+            "columns": sheet.columns,
+            "frames": sheet.frames.iter().map(|f| json!({
+                "index": f.index, "source": opts.positional[f.index],
+                "x": f.x * scale, "y": f.y * scale,
+                "width": f.width * scale, "height": f.height * scale,
+            })).collect::<Vec<_>>(),
+        });
+        let sidecar = format!("{}.json", out.strip_suffix(".png").unwrap_or(&out));
+        fs::write(&sidecar, serde_json::to_string_pretty(&meta).unwrap())
+            .map_err(|e| format!("could not write {sidecar}: {e}"))?;
+        println!("wrote {out} and {sidecar} ({} frame(s))", frames.len());
+        return Ok(());
+    }
+
+    let scene = load(first)?;
+    match command {
+        "validate" => println!(
+            "valid VoxelSplat {} scene: {} part(s), {} unit voxel size",
+            scene.format_version,
+            scene.parts.len(),
+            scene.grid.voxel_size
+        ),
+        "inspect" => {
+            let built = build_voxel_scene(&scene).map_err(|e| e.to_string())?;
+            for part in &built.parts {
+                println!(
+                    "{:<12} role={:<10} exposed_cells={:<6} filled={} fell_back={} open_edges={} non_manifold_edges={} warnings(degenerate={}, loose={}, inconsistent={})",
+                    part.id,
+                    part.role,
+                    part.cells.len(),
+                    part.filled,
+                    part.fell_back,
+                    part.report.open_edges,
+                    part.report.non_manifold_edges,
+                    part.report.degenerate_triangles,
+                    part.report.loose_vertices,
+                    part.report.inconsistent_edges,
+                );
+            }
+        }
+        "bench" => bench(&scene, &opts)?,
+        _ => {
+            let out = opts.output.ok_or("render needs -o <out.png>")?;
+            let built = build_voxel_scene(&scene).map_err(|e| e.to_string())?;
+            let passes = render_passes(&built, &scene.render_settings());
+            let scale = opts.scale.unwrap_or(1);
+            if let Some(prefix) = &opts.passes {
+                for (name, image) in [
+                    ("normal", &passes.normal),
+                    ("depth", &passes.depth),
+                    ("id", &passes.part_id),
+                    ("emission", &passes.emission),
+                ] {
+                    write_png(&format!("{prefix}_{name}.png"), &image.scaled(scale))?;
+                }
+            }
+            let shown = passes.color.scaled(scale);
+            write_png(&out, &shown)?;
+            if let Some(path) = opts.json {
+                let meta = json!({
+                    "image": { "width": shown.width, "height": shown.height },
+                    "scale": scale,
+                    "parts": built.parts.iter().map(|p| json!({
+                        "id": p.id, "role": p.role, "strike": p.strike,
+                        "exposed_cells": p.cells.len(),
+                        "filled": p.filled, "fell_back": p.fell_back,
+                        "topology": {
+                            "open_edges": p.report.open_edges,
+                            "non_manifold_edges": p.report.non_manifold_edges,
+                            "degenerate_triangles": p.report.degenerate_triangles,
+                            "loose_vertices": p.report.loose_vertices,
+                            "inconsistent_edges": p.report.inconsistent_edges,
+                        },
+                    })).collect::<Vec<_>>(),
+                });
+                fs::write(&path, serde_json::to_string_pretty(&meta).unwrap())
+                    .map_err(|e| format!("could not write {path}: {e}"))?;
+            }
+            println!("wrote {out} ({}x{})", shown.width, shown.height);
+        }
+    }
+    Ok(())
+}
+
+fn bench(scene: &Scene, opts: &Options) -> Result<(), String> {
+    let iterations = opts.iterations.unwrap_or(20).max(1);
+    let triangles: usize = scene.parts.iter().map(|p| p.mesh.triangles.len() / 3).sum();
+    let settings = scene.render_settings();
+
+    let mut build_ms = Vec::new();
+    let mut render_ms = Vec::new();
+    let mut built: Option<VoxelScene> = None;
+    for _ in 0..iterations {
+        let t = Instant::now();
+        let b = build_voxel_scene(scene).map_err(|e| e.to_string())?;
+        build_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        let image = render(&b, &settings);
+        render_ms.push(t.elapsed().as_secs_f64() * 1e3);
+        std::hint::black_box(image);
+        built = Some(b);
+    }
+    let built = built.unwrap();
+    let cells: usize = built.parts.iter().map(|p| p.cells.len()).sum();
+
+    let frames = vec![built; 32];
+    let threads = opts.threads.unwrap_or(0);
+    let t = Instant::now();
+    let serial = render_frames(&frames, &settings, 1);
+    let serial_ms = t.elapsed().as_secs_f64() * 1e3;
+    let t = Instant::now();
+    let parallel = render_frames(&frames, &settings, threads);
+    let parallel_ms = t.elapsed().as_secs_f64() * 1e3;
+    if serial != parallel {
+        return Err("parallel output differs from serial output".into());
+    }
+
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[v.len() / 2]
+    };
+    println!("triangles={triangles} exposed_cells={cells} iterations={iterations}");
+    println!("voxelize median: {:.3} ms", median(&mut build_ms));
+    println!("render   median: {:.3} ms", median(&mut render_ms));
+    println!(
+        "32 frames: serial {serial_ms:.2} ms, parallel({}) {parallel_ms:.2} ms, speedup {:.2}x, outputs identical",
+        if threads == 0 {
+            "auto".to_owned()
+        } else {
+            threads.to_string()
+        },
+        serial_ms / parallel_ms
+    );
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}

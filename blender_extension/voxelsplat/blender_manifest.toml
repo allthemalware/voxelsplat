@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+id = "voxelsplat"
+version = "0.1.0"
+name = "VoxelSplat"
+tagline = "Export and render voxel-ready rigid parts"
+maintainer = "VoxelSplat contributors"
+type = "add-on"
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+platforms = ["linux-x64"]
+
+[permissions]
+files = "Read and write exported scene and image files"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  ".git/",
+  "*.zip",
+]

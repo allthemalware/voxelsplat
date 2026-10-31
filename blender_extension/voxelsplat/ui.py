@@ -1,0 +1,354 @@
+"""Blender UI and operators."""
+
+import json
+from array import array
+from pathlib import Path
+
+import bpy
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
+from bpy.types import Operator, Panel, PropertyGroup
+
+from .blender_scene import build_collection_contract, inspect_collection
+from .native import load_native
+from .sprite import assemble_sprite_sheet, sidecar_json
+
+
+def _get_collection(context):
+    return context.scene.voxelsplat_settings.collection
+
+
+def _contract(context):
+    settings = context.scene.voxelsplat_settings
+    collection = _get_collection(context)
+    if collection is None:
+        return None, ["Choose an export collection"], []
+    return build_collection_contract(collection, settings, context.scene, context.view_layer)
+
+
+def _validated_json(context):
+    contract, errors, warnings = _contract(context)
+    if errors:
+        raise ValueError("; ".join(errors))
+    native = load_native()
+    payload = json.dumps(contract, allow_nan=False, separators=(",", ":"))
+    native.validate(payload)
+    return native, payload, warnings
+
+
+class VoxelSplatSettings(PropertyGroup):
+    collection: PointerProperty(name="Export Collection", type=bpy.types.Collection)
+    grid_origin: bpy.props.FloatVectorProperty(name="Grid Origin", size=3, default=(0.0, 0.0, 0.0))
+    voxel_size: FloatProperty(name="Voxel Size", default=0.25, min=0.000001, precision=5)
+    seed: IntProperty(name="Seed", default=0, min=0)
+    topology_mode: EnumProperty(name="Topology", items=[
+        ("surface", "Surface", "Allow open geometry"),
+        ("solid_required", "Solid Required", "Require unambiguous solid geometry"),
+        ("solid_fallback", "Solid Fallback", "Fall back to surface occupancy when ambiguous"),
+    ], default="solid_fallback")
+    camera_kind: EnumProperty(name="Camera", items=[
+        ("iso", "Isometric", "Isometric camera"),
+        ("side", "Side", "Side view"),
+        ("front", "Front", "Front view"),
+        ("top", "Top", "Top view"),
+    ], default="iso")
+    rotation_steps: IntProperty(name="Rotation Steps", default=0, min=0, max=255)
+    splat_px: IntProperty(name="Splat Pixels", default=2, min=1, max=64)
+    outline: BoolProperty(name="Outline", default=True)
+
+
+class VOXELSPLAT_OT_validate(Operator):
+    bl_idname = "voxelsplat.validate"
+    bl_label = "Validate"
+    bl_description = "Validate the selected collection and scene contract"
+
+    def execute(self, context):
+        collection = _get_collection(context)
+        if collection is None:
+            self.report({"ERROR"}, "Choose an export collection")
+            return {"CANCELLED"}
+        _, errors, warnings = inspect_collection(collection, context.view_layer)
+        if errors:
+            for message in errors:
+                self.report({"ERROR"}, message)
+            return {"CANCELLED"}
+        contract, errors, warnings = _contract(context)
+        if errors:
+            for message in errors:
+                self.report({"ERROR"}, message)
+            return {"CANCELLED"}
+        try:
+            native = load_native()
+            native.validate(json.dumps(contract, allow_nan=False, separators=(",", ":")))
+        except Exception as exc:
+            self.report({"ERROR"}, f"Native validation failed: {exc}")
+            return {"CANCELLED"}
+        for message in warnings:
+            self.report({"WARNING"}, message)
+        self.report({"INFO"}, f"Valid: {len(contract['parts'])} parts")
+        return {"FINISHED"}
+
+
+class _RenderOperator:
+    def build_native(self, context):
+        return _validated_json(context)
+
+    def report_warnings(self, warnings):
+        for warning in warnings:
+            self.report({"WARNING"}, warning)
+
+
+class VOXELSPLAT_OT_render_preview(_RenderOperator, Operator):
+    bl_idname = "voxelsplat.render_preview"
+    bl_label = "Render Preview"
+
+    def execute(self, context):
+        try:
+            native, payload, warnings = self.build_native(context)
+            width, height, rgba = native.render_rgba(payload)
+            rgba = bytes(rgba)
+            image = bpy.data.images.get("VoxelSplat Preview")
+            if image is None:
+                image = bpy.data.images.new("VoxelSplat Preview", width=width, height=height, alpha=True)
+            elif tuple(image.size) != (width, height):
+                image.scale(width, height)
+            row_stride = width * 4
+            bottom_up = b"".join(rgba[row * row_stride:(row + 1) * row_stride] for row in reversed(range(height)))
+            pixels = array("f", (value / 255.0 for value in bottom_up))
+            image.pixels.foreach_set(pixels)
+            # Non-Color bypasses the scene view transform (AgX by default), which would
+            # otherwise wash out the palette colours in the Image Editor.
+            image.colorspace_settings.name = "Non-Color"
+            image.update()
+            context.scene.voxelsplat_preview_image = image
+            self.report_warnings(warnings)
+            self.report({"INFO"}, f"Rendered {width} x {height}")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+
+
+class VOXELSPLAT_OT_export_png(_RenderOperator, Operator):
+    bl_idname = "voxelsplat.export_png"
+    bl_label = "Export PNG"
+    filepath: StringProperty(subtype="FILE_PATH")
+
+    def execute(self, context):
+        try:
+            native, payload, warnings = self.build_native(context)
+            png = native.render_png(payload, scale=1)
+            path = Path(bpy.path.abspath(self.filepath))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes(png))
+            self.report_warnings(warnings)
+            self.report({"INFO"}, f"Exported {path}")
+            return {"FINISHED"}
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+
+    def invoke(self, context, event):
+        if not self.filepath:
+            self.filepath = "VoxelSplat.png"
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+
+def _render_frame(context, native, frame_number):
+    """Renders one scene frame; returns ((width, height, rgba), warnings)."""
+    context.scene.frame_set(frame_number)
+    context.view_layer.update()
+    contract, errors, warnings = _contract(context)
+    if errors:
+        raise ValueError(f"Frame {frame_number}: {'; '.join(errors)}")
+    payload = json.dumps(contract, allow_nan=False, separators=(",", ":"))
+    native.validate(payload)
+    width, height, rgba = native.render_rgba(payload)
+    return (int(width), int(height), bytes(rgba)), warnings
+
+
+def _write_sheet(context, frames, output):
+    scene = context.scene
+    settings = scene.voxelsplat_settings
+    fps = scene.render.fps / scene.render.fps_base
+    grid = {"origin": list(settings.grid_origin), "voxel_size": settings.voxel_size,
+            "seed": settings.seed, "topology_mode": settings.topology_mode}
+    png, sidecar = assemble_sprite_sheet(frames, grid, fps)
+    output = Path(bpy.path.abspath(output))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(png)
+    output.with_suffix(".json").write_text(sidecar_json(sidecar), encoding="utf-8")
+    return output
+
+
+class VOXELSPLAT_OT_export_sprite_sheet(Operator):
+    """Choose a file, then export the scene frame range as a sprite sheet"""
+    bl_idname = "voxelsplat.export_sprite_sheet"
+    bl_label = "Export Sprite Sheet"
+    filepath: StringProperty(subtype="FILE_PATH")
+    filter_glob: StringProperty(default="*.png", options={"HIDDEN"})
+
+    def execute(self, context):
+        if context.window is None:
+            return bpy.ops.voxelsplat.export_sprite_sheet_run("EXEC_DEFAULT", filepath=self.filepath)
+        return bpy.ops.voxelsplat.export_sprite_sheet_run("INVOKE_DEFAULT", filepath=self.filepath)
+
+    def invoke(self, context, event):
+        if not self.filepath:
+            self.filepath = "VoxelSplat-SpriteSheet.png"
+        context.window_manager.fileselect_add(self)
+        return {"RUNNING_MODAL"}
+
+
+class VOXELSPLAT_OT_export_sprite_sheet_run(Operator):
+    """Renders every frame with a progress bar; press Esc to cancel"""
+    bl_idname = "voxelsplat.export_sprite_sheet_run"
+    bl_label = "Export Sprite Sheet"
+    bl_options = {"INTERNAL"}
+    filepath: StringProperty(subtype="FILE_PATH")
+
+    _timer = None
+
+    def _begin(self, context):
+        scene = context.scene
+        self.original_frame = scene.frame_current
+        self.numbers = list(range(scene.frame_start, scene.frame_end + 1))
+        self.native = load_native()
+        self.frames = []
+        self.warnings = []
+        self.done = False
+
+    def _step(self, context):
+        frame, warnings = _render_frame(context, self.native, self.numbers[len(self.frames)])
+        self.frames.append(frame)
+        self.warnings.extend(warnings)
+
+    def _end(self, context):
+        wm = context.window_manager
+        if self._timer is not None:
+            wm.event_timer_remove(self._timer)
+            self._timer = None
+        wm.progress_end()
+        context.workspace.status_text_set(None)
+        context.scene.frame_set(self.original_frame)
+        context.view_layer.update()
+
+    def _finish(self, context):
+        try:
+            output = _write_sheet(context, self.frames, self.filepath)
+        finally:
+            self._end(context)
+        for message in dict.fromkeys(self.warnings):
+            self.report({"WARNING"}, message)
+        self.report({"INFO"}, f"Exported {len(self.frames)} frames to {output}")
+        return {"FINISHED"}
+
+    def _fail(self, context, exc):
+        self._end(context)
+        self.report({"ERROR"}, str(exc))
+        return {"CANCELLED"}
+
+    def execute(self, context):
+        # Blocking path for background mode and scripts.
+        try:
+            self._begin(context)
+            while len(self.frames) < len(self.numbers):
+                self._step(context)
+            return self._finish(context)
+        except Exception as exc:
+            return self._fail(context, exc)
+
+    def invoke(self, context, event):
+        try:
+            self._begin(context)
+        except Exception as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        wm = context.window_manager
+        wm.progress_begin(0, len(self.numbers))
+        self._timer = wm.event_timer_add(0.01, window=context.window)
+        wm.modal_handler_add(self)
+        self._status(context)
+        return {"RUNNING_MODAL"}
+
+    def _status(self, context):
+        done, total = len(self.frames), len(self.numbers)
+        context.window_manager.progress_update(done)
+        context.workspace.status_text_set(
+            f"VoxelSplat: rendering frame {min(done + 1, total)} of {total}  (Esc to cancel)"
+        )
+        if context.area:
+            context.area.tag_redraw()
+
+    def modal(self, context, event):
+        if event.type == "ESC":
+            self._end(context)
+            self.report({"WARNING"}, "Sprite sheet export cancelled")
+            return {"CANCELLED"}
+        if event.type != "TIMER":
+            return {"RUNNING_MODAL"}
+        try:
+            self._step(context)
+            self._status(context)
+            if len(self.frames) == len(self.numbers):
+                return self._finish(context)
+        except Exception as exc:
+            return self._fail(context, exc)
+        return {"RUNNING_MODAL"}
+
+
+class VOXELSPLAT_PT_panel(Panel):
+    bl_label = "VoxelSplat"
+    bl_idname = "VOXELSPLAT_PT_panel"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "VoxelSplat"
+
+    def draw(self, context):
+        layout = self.layout
+        settings = context.scene.voxelsplat_settings
+        layout.prop(settings, "collection")
+        layout.prop(settings, "voxel_size")
+        layout.prop(settings, "grid_origin")
+        layout.prop(settings, "seed")
+        layout.prop(settings, "topology_mode")
+        layout.prop(settings, "camera_kind")
+        layout.prop(settings, "rotation_steps")
+        layout.prop(settings, "splat_px")
+        layout.prop(settings, "outline")
+        row = layout.row(align=True)
+        row.operator("voxelsplat.validate")
+        row.operator("voxelsplat.render_preview")
+        layout.operator("voxelsplat.export_png")
+        layout.operator("voxelsplat.export_sprite_sheet")
+        image = getattr(context.scene, "voxelsplat_preview_image", None)
+        if image:
+            layout.template_ID(context.scene, "voxelsplat_preview_image", open="image.open")
+            layout.label(text="Open in an Image Editor to inspect; shown unmanaged.", icon="INFO")
+
+
+CLASSES = (
+    VoxelSplatSettings,
+    VOXELSPLAT_OT_validate,
+    VOXELSPLAT_OT_render_preview,
+    VOXELSPLAT_OT_export_png,
+    VOXELSPLAT_OT_export_sprite_sheet,
+    VOXELSPLAT_OT_export_sprite_sheet_run,
+    VOXELSPLAT_PT_panel,
+)
+
+
+def register():
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.voxelsplat_settings = PointerProperty(type=VoxelSplatSettings)
+    bpy.types.Scene.voxelsplat_preview_image = PointerProperty(type=bpy.types.Image)
+
+
+def unregister():
+    if hasattr(bpy.types.Scene, "voxelsplat_preview_image"):
+        del bpy.types.Scene.voxelsplat_preview_image
+    if hasattr(bpy.types.Scene, "voxelsplat_settings"):
+        del bpy.types.Scene.voxelsplat_settings
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

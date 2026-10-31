@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://voxelsplat.dev/schema/scene-1.2.0.json",
+  "title": "VoxelSplat scene contract",
+  "type": "object",
+  "required": ["format_version", "grid", "topology_mode", "parts"],
+  "properties": {
+    "format_version": { "type": "string", "pattern": "^1\\.\\d+\\.\\d+$" },
+    "render": { "$ref": "#/$defs/render" },
+    "grid": {
+      "type": "object",
+      "required": ["origin", "voxel_size", "seed"],
+      "properties": {
+        "origin": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "voxel_size": { "type": "number", "exclusiveMinimum": 0 },
+        "seed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "topology_mode": {
+      "enum": ["surface", "solid_required", "solid_fallback"]
+    },
+    "parts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/part" }
+    }
+  },
+  "$defs": {
+    "rgb": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "render": {
+      "type": "object",
+      "properties": {
+        "camera": {
+          "type": "object",
+          "properties": {
+            "kind": { "enum": ["iso", "side", "front", "top"] },
+            "rotation_steps": { "type": "integer", "minimum": 0, "maximum": 255 }
+          }
+        },
+        "tile_px": { "type": "integer", "minimum": 1 },
+        "splat_px": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "padding_px": { "type": "integer", "minimum": 0 },
+        "outline": { "oneOf": [{ "$ref": "#/$defs/rgb" }, { "type": "null" }] },
+        "palette": { "type": "object", "additionalProperties": { "$ref": "#/$defs/rgb" } },
+        "quantize": { "type": "array", "items": { "$ref": "#/$defs/rgb" } },
+        "look": {
+          "type": "object",
+          "properties": {
+            "left_shade": { "type": "number", "minimum": 0, "maximum": 1 },
+            "right_shade": { "type": "number", "minimum": 0, "maximum": 1 },
+            "fleck_light": { "type": "number", "minimum": 0, "maximum": 1 },
+            "fleck_dark": { "type": "number", "minimum": 0, "maximum": 1 },
+            "fleck_blend": { "type": "number", "minimum": 0, "maximum": 1 },
+            "fleck_shade": { "type": "number", "minimum": 0, "maximum": 1 },
+            "speckle": { "enum": ["fnv", "gorecraft"] }
+          }
+        }
+      }
+    },
+    "part": {
+      "type": "object",
+      "required": ["id", "role", "transform", "mesh"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "parent_id": { "type": ["string", "null"] },
+        "role": { "type": "string", "minLength": 1 },
+        "strike": { "type": "boolean" },
+        "transform": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 16,
+          "maxItems": 16
+        },
+        "mesh": {
+          "type": "object",
+          "required": ["positions", "triangles"],
+          "properties": {
+            "positions": { "type": "array", "items": { "type": "number" } },
+            "triangles": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+            "role_table": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "triangle_roles": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+          }
+        }
+      }
+    }
+  }
+}
+

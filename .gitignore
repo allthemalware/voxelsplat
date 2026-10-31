@@ -4,12 +4,11 @@ __pycache__/
 *.blend1
 *.blend2
 
-# Godot preview
-.godot/
-*.import
-export_presets.cfg
-
 # Build output
 build/
 dist/
+target/
 *.zip
+blender_extension/dist/
+blender_extension/voxelsplat/lib/
+blender_extension/voxelsplat/voxelsplat_native.py

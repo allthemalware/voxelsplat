@@ -1,0 +1,136 @@
+"""Blender-dependent collection validation and evaluated mesh extraction."""
+
+import math
+
+import bpy
+
+from .contract import build_contract, stable_id, triangle_role_fields
+
+
+def collection_objects(collection):
+    """Return mesh objects in the selected collection and nested collections."""
+    found = []
+    visited = set()
+
+    def visit(current):
+        if current.as_pointer() in visited:
+            return
+        visited.add(current.as_pointer())
+        found.extend(obj for obj in current.objects if obj.type == "MESH")
+        for child in current.children:
+            visit(child)
+
+    visit(collection)
+    return found
+
+
+def _visible_in_view_layer(obj, view_layer):
+    try:
+        return obj.name in view_layer.objects and not obj.hide_get() and not obj.hide_viewport
+    except (ReferenceError, RuntimeError):
+        return False
+
+
+def _object_role(obj):
+    explicit = obj.get("voxelsplat_role")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip(), None
+    roles = set()
+    for slot in obj.material_slots:
+        material = slot.material
+        role = material.get("voxelsplat_role") if material else None
+        if isinstance(role, str) and role.strip():
+            roles.add(role.strip())
+    if len(roles) == 1:
+        return next(iter(roles)), None
+    if len(roles) > 1:
+        return "ash", "Material slots map to multiple roles; each triangle uses its slot's role, unassigned slots use 'ash'"
+    return "ash", None
+
+
+def inspect_collection(collection, view_layer=None):
+    """Return exportable objects, errors, and diagnostic warnings."""
+    view_layer = view_layer or bpy.context.view_layer
+    objects = [obj for obj in collection_objects(collection) if _visible_in_view_layer(obj, view_layer)]
+    errors, warnings = [], []
+    ids = {}
+    for obj in objects:
+        part_id = obj.get("voxelsplat_id") or stable_id(obj.name)
+        if part_id in ids:
+            errors.append(f"Duplicate part ID '{part_id}' on {ids[part_id]} and {obj.name}")
+        else:
+            ids[part_id] = obj.name
+        if any(not math.isfinite(float(component)) for component in obj.location):
+            errors.append(f"{obj.name}: non-finite location coordinate")
+        if any(not math.isfinite(float(component)) for row in obj.matrix_world for component in row):
+            errors.append(f"{obj.name}: non-finite transform coordinate")
+        if any(not math.isfinite(float(value)) for vertex in obj.data.vertices for value in vertex.co):
+            errors.append(f"{obj.name}: non-finite mesh coordinate")
+        if any(abs(float(scale) - 1.0) > 1e-6 for scale in obj.scale):
+            warnings.append(f"{obj.name}: non-unit scale {tuple(round(float(v), 6) for v in obj.scale)}")
+        role_result = _object_role(obj)
+        role, warning = role_result if isinstance(role_result, tuple) else (role_result, None)
+        if warning:
+            warnings.append(f"{obj.name}: {warning}")
+        if obj.parent and obj.parent.type == "MESH" and obj.parent not in objects:
+            warnings.append(f"{obj.name}: parent {obj.parent.name} is not exported; exporting as a root")
+    return objects, errors, warnings
+
+
+def _matrix_row_major(matrix):
+    return [float(matrix[row][column]) for row in range(4) for column in range(4)]
+
+
+def build_collection_contract(collection, settings, scene=None, view_layer=None):
+    """Sample the evaluated scene and return (contract, errors, warnings)."""
+    scene = scene or bpy.context.scene
+    view_layer = view_layer or bpy.context.view_layer
+    objects, errors, warnings = inspect_collection(collection, view_layer)
+    if errors:
+        return None, errors, warnings
+    exported = set(objects)
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    parts = []
+    for obj in objects:
+        evaluated = obj.evaluated_get(depsgraph)
+        mesh = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
+        try:
+            mesh.calc_loop_triangles()
+            positions = [float(component) for vertex in mesh.vertices for component in vertex.co]
+            triangles = [int(index) for triangle in mesh.loop_triangles for index in triangle.vertices]
+            triangle_material_indices = [int(triangle.material_index) for triangle in mesh.loop_triangles]
+        finally:
+            evaluated.to_mesh_clear()
+        parent = obj.parent if obj.parent in exported else None
+        if parent is None:
+            transform = obj.matrix_world
+        else:
+            transform = obj.matrix_parent_inverse @ obj.matrix_basis
+        role_result = _object_role(obj)
+        role = role_result[0] if isinstance(role_result, tuple) else role_result
+        slot_roles = []
+        for slot in obj.material_slots:
+            material = slot.material
+            material_role = material.get("voxelsplat_role") if material else None
+            slot_roles.append(material_role.strip() if isinstance(material_role, str) and material_role.strip() else role)
+        mesh_data = {"positions": positions, "triangles": triangles}
+        mesh_data.update(triangle_role_fields(role, triangle_material_indices, slot_roles))
+        parts.append({
+            "id": obj.get("voxelsplat_id") or stable_id(obj.name),
+            "parent_id": (parent.get("voxelsplat_id") or stable_id(parent.name)) if parent else None,
+            "role": role,
+            "strike": bool(obj.get("voxelsplat_strike", False)),
+            "transform": _matrix_row_major(transform),
+            "mesh": mesh_data,
+        })
+    grid = {"origin": list(settings.grid_origin), "voxel_size": settings.voxel_size, "seed": settings.seed}
+    render = {
+        "camera": {"kind": settings.camera_kind, "rotation_steps": settings.rotation_steps},
+        "splat_px": settings.splat_px,
+        "outline": [16, 14, 20] if settings.outline else None,
+    }
+    try:
+        contract = build_contract(grid, settings.topology_mode, parts, render)
+    except ValueError as exc:
+        return None, [str(exc)], warnings
+    return contract, errors, warnings

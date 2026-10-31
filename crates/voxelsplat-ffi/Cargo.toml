@@ -1,0 +1,15 @@
+[package]
+name = "voxelsplat-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "voxelsplat_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json.workspace = true
+voxelsplat-contract = { path = "../voxelsplat-contract" }
+voxelsplat-core = { path = "../voxelsplat-core" }
