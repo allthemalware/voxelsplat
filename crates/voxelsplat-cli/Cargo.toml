@@ -1,9 +1,12 @@
 [package]
 name = "voxelsplat-cli"
+description = "Command-line renderer for voxelsplat scenes and sprite sheets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true

@@ -1,9 +1,12 @@
 [package]
 name = "voxelsplat-ffi"
+description = "C interface to the voxelsplat renderer, used by the Blender extension"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 
 [lib]
 name = "voxelsplat_ffi"

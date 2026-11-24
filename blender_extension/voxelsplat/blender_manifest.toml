@@ -3,11 +3,13 @@ id = "voxelsplat"
 version = "0.1.0"
 name = "VoxelSplat"
 tagline = "Export and render voxel-ready rigid parts"
-maintainer = "VoxelSplat contributors"
+maintainer = "allthemalware <40645023+allthemalware@users.noreply.github.com>"
 type = "add-on"
+website = "https://github.com/allthemalware/voxelsplat"
+tags = ["Render", "Animation", "Import-Export"]
 blender_version_min = "4.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
-platforms = ["linux-x64"]
+platforms = ["linux-x64", "macos-arm64", "windows-x64"]
 
 [permissions]
 files = "Read and write exported scene and image files"

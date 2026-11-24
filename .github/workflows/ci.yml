@@ -2,6 +2,8 @@ name: ci
 
 on:
   push:
+    branches: [main]
+    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -16,15 +18,96 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # Blender 4.2 bundles Python 3.11, the oldest Python the extension runs on.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p voxelsplat-ffi
+      - name: Python bridge tests
+        working-directory: python
+        run: python -m unittest -v
+      - name: Extension tests without Blender
+        working-directory: blender_extension
+        run: python -m unittest -v tests.test_pure
+      - name: Package the extension
+        run: python blender_extension/build.py
       - uses: actions/upload-artifact@v4
         with:
-          name: voxelsplat-ffi-${{ matrix.os }}
-          path: |
-            target/release/libvoxelsplat_ffi.so
-            target/release/libvoxelsplat_ffi.dylib
-            target/release/voxelsplat_ffi.dll
-          if-no-files-found: ignore
+          name: voxelsplat-${{ matrix.os }}
+          path: blender_extension/dist/voxelsplat-*.zip
+          if-no-files-found: error
+
+  blender:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported release and the newest one tested.
+        blender: ["4.2.23", "5.3.0"]
+    runs-on: ubuntu-latest
+    env:
+      BLENDER_DIR: ${{ github.workspace }}/.blender
+      BLENDER_USER_RESOURCES: ${{ github.workspace }}/.blender-user
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Blender runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+      - uses: actions/cache@v4
+        with:
+          path: .blender
+          key: blender-${{ matrix.blender }}-linux-x64
+      - name: Download Blender
+        run: |
+          if [ ! -x "$BLENDER_DIR/blender" ]; then
+            version=${{ matrix.blender }}
+            url="https://download.blender.org/release/Blender${version%.*}/blender-$version-linux-x64.tar.xz"
+            mkdir -p "$BLENDER_DIR"
+            curl -sSfL "$url" | tar -xJ --strip-components=1 -C "$BLENDER_DIR"
+          fi
+          "$BLENDER_DIR/blender" --version
+      - run: cargo build --release -p voxelsplat-ffi
+      - name: Package and validate the extension
+        run: |
+          python3 blender_extension/build.py
+          "$BLENDER_DIR/blender" --command extension validate blender_extension/dist/voxelsplat-*.zip
+      - name: Smoke test
+        env:
+          VOXELSPLAT_REQUIRE_NATIVE: "1"
+        run: |
+          "$BLENDER_DIR/blender" --background --factory-startup --python-exit-code 1 \
+            --python blender_extension/tests/blender_smoke.py
+      - name: Install the archive and load it
+        run: |
+          "$BLENDER_DIR/blender" --command extension install-file --repo user_default --enable \
+            blender_extension/dist/voxelsplat-*.zip
+          "$BLENDER_DIR/blender" --background --python-exit-code 1 \
+            --python blender_extension/tests/blender_install_check.py
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, blender]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the package versions
+        run: |
+          tag=${GITHUB_REF_NAME#v}
+          manifest=$(python3 -c "import tomllib; print(tomllib.load(open('blender_extension/voxelsplat/blender_manifest.toml','rb'))['version'])")
+          cargo=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          test "$tag" = "$manifest" && test "$tag" = "$cargo" || { echo "tag $tag, manifest $manifest, Cargo $cargo"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voxelsplat-*
+          path: dist
+          merge-multiple: true
+      # A draft, so the release can be checked before it is published.
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes dist/*.zip
