@@ -1,41 +1,80 @@
 # voxelsplat
 
-Model small animated props in Blender and see them as **splat voxels**: solid masses of tiny voxels drawn as grid-snapped squares with a fixed speckle, the look used for the traps in Gorecraft.
+Model small animated props in Blender and see them as **splat voxels**: solid masses of tiny voxels drawn as grid-snapped squares with a fixed speckle. The look comes from the traps in Gorecraft, a game by the same author.
 
-The goal is a tool anyone can use to make art in this style, not only for one game:
+<p>
+  <img src="docs/images/trap_iso0.png" alt="A spike trap rendered in isometric view" width="152">
+  <img src="docs/images/trap_iso1.png" alt="The same trap rotated a quarter turn" width="160">
+  <img src="docs/images/trap_side.png" alt="The same trap from the side" width="160">
+</p>
 
-1. A Blender add-on: model and animate with a few naming conventions, then export.
-2. A deterministic Rust renderer that writes PNG sprite sheets, metadata, and auxiliary maps.
-3. Blender and standalone GPU previews that are checked against the Rust renderer's golden images.
+The goal is a tool anyone can use to make art in this style, not only for one game. What exists today:
 
-Status: early implementation. See [PLAN.md](PLAN.md) for the delivery plan and [HANDOVER.md](HANDOVER.md) for decisions and next steps.
+- A **Blender extension** (4.2 or newer): model and animate rigid parts with a few naming conventions, then preview the current frame or export a PNG or sprite sheet.
+- A **deterministic Rust renderer** that writes PNG sprite sheets, metadata and auxiliary maps (normal, depth, part ID, emission). The same input gives the same bytes on every machine and thread count.
+- A **command-line tool** and a **C interface** around that renderer.
 
-## Building and running
+A live preview window and a faster GPU preview inside Blender are planned; see [PLAN.md](PLAN.md).
 
-This is the contract-first Rust implementation of VoxelSplat.
+Status: early, version 0.1. The scene format is versioned (`docs/format.md`) and may still gain fields.
 
-This workspace holds the scene contract, a deterministic CPU reference renderer,
-a CLI, a C ABI crate (`voxelsplat-ffi`) and a Blender extension
+## Install the Blender extension
+
+Download the ZIP for your platform from the releases page, then in Blender use Preferences → Get Extensions → Install from Disk. Linux builds are tested in Blender on every change; macOS and Windows builds pass the renderer tests but have not yet been tried inside Blender. See [blender_extension/README.md](blender_extension/README.md) for the workflow, conventions and building from source.
+
+## Command line
+
+```sh
+cargo run -p voxelsplat-cli -- validate fixtures/trap.scene.json
+cargo run -p voxelsplat-cli -- render fixtures/trap.scene.json -o trap.png --scale 4 \
+    --json trap.json --passes trap          # also writes trap_{normal,depth,id,emission}.png
+cargo run -p voxelsplat-cli -- sheet frame1.json frame2.json -o sheet.png --columns 8
+                                            # also writes sheet.json
+cargo run --release -p voxelsplat-cli -- bench fixtures/trap.scene.json
+```
+
+For animation, set `"render": {"snap": "stable"}` (or **Snap: Stable** in Blender):
+splats then move exactly with whole-splat moves and do not flicker from rounding
+noise. See `docs/format.md`.
+
+Each render is cropped to its content, and its metadata (`--json`, the sheet
+sidecar, and `VsImage` in the C interface) gives the pixel position of the scene
+origin. Sprite sheets align frames on that point, so parts that do not move
+stay still between frames.
+
+Auxiliary passes (`render_passes`): `normal` encodes the camera-rotated normal as
+`round((n*0.5+0.5)*255)`; `depth` is grey 1..=255 (255 nearest) normalized over
+the drawn splats of each frame; `part_id` stores `part_index + 1` in red (low)
+and green (high); `emission` holds the unshaded palette colour of `emissive` and
+`style` splats and is black elsewhere. They are opaque only where an ink splat
+is visible.
+
+## Development
+
+The workspace holds the scene contract (`crates/voxelsplat-contract`), the CPU
+renderer (`-core`), the CLI (`-cli`), the C interface (`-ffi`, see
+`docs/ffi.md`), its Python bridge (`python/`) and the Blender extension
 (`blender_extension/`). The CPU renderer is the visual authority for exports.
 
 ```sh
 cargo test --workspace
-cargo run -p voxelsplat-cli -- validate fixtures/trap.scene.json
-cargo run -p voxelsplat-cli -- render fixtures/trap.scene.json -o trap.png --scale 4 \
-    --json trap.json --passes trap          # also writes trap_{normal,depth,id}.png
-cargo run -p voxelsplat-cli -- sheet frame1.json frame2.json -o sheet.png --columns 8
-cargo run --release -p voxelsplat-cli -- bench fixtures/trap.scene.json
+cargo build --release -p voxelsplat-ffi
+(cd python && python3 -m unittest)
+(cd blender_extension && python3 -m unittest tests.test_pure)
+python3 blender_extension/build.py
+blender --background --factory-startup --python-exit-code 1 --python blender_extension/tests/blender_smoke.py
 ```
 
 Golden images live in `fixtures/golden/`; regenerate them after an intentional
 look change with `VOXELSPLAT_UPDATE_GOLDEN=1 cargo test -p voxelsplat-core --test golden`.
+`batch::render_frames` renders frames in parallel with byte-identical output for
+any thread count.
 
-Auxiliary passes (`render_passes`): `normal` encodes the camera-rotated normal as
-`round((n*0.5+0.5)*255)`; `depth` is grey 1..=255 (255 nearest) normalized over
-the drawn splats; `part_id` stores `part_index + 1` in red (low) and green (high).
-They are opaque only where an ink splat is visible. `batch::render_frames`
-renders frames in parallel with byte-identical output for any thread count.
+A tag `vX.Y.Z` that matches the Cargo and extension versions builds the
+extension for each platform and creates a draft GitHub release.
 
-See [PLAN.md](PLAN.md) for milestones and architecture.
+## Licence
 
-Licence: GPL-3.0-or-later (see [LICENSE](LICENSE)). Blender add-ons must be GPL-compatible.
+GPL-3.0-or-later (see [LICENSE](LICENSE)). Blender add-ons must be GPL-compatible.
+The optional `gorecraft` speckle mode reproduces Gorecraft's speckle algorithm; its
+author contributes it to this project under the same licence.

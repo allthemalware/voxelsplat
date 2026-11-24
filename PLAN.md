@@ -63,7 +63,7 @@ No mode promises watertight output without topology prerequisites. The validator
 - grid origin, voxel size, hash seed, camera/projection, image size, pixel scale, palette, and shading configuration;
 - animation sampling rate, frame range, selected action/NLA track, and per-frame transform convention;
 - image origin, crop/padding, atlas packing order, JSON schema, and normal/depth/emission encodings;
-- compatibility rules: a reader rejects unknown major versions and preserves unknown fields in compatible minor versions.
+- compatibility rules: a reader rejects unknown major versions and ignores (does not keep) unknown fields from newer minor versions.
 
 `fixtures/` contains input scene-contract JSON, expected occupancy, and golden PNG/metadata for a cube, a thin card, an open mesh rejection, a rigid hierarchy, and an animated strike part.
 
@@ -100,7 +100,7 @@ No mode promises watertight output without topology prerequisites. The validator
 
 ### M3 — Artist workflow
 
-- [ ] Live preview window (project lead, 31 Oct): a native window that watches the exported scene contract, re-renders it with the CPU renderer, switches camera, palette and scale, and scrubs frames; a Blender toggle re-exports on edit.
+- [ ] Live preview window: a native window that watches the exported scene contract, re-renders it with the CPU renderer, switches camera, palette and scale, and scrubs frames; a Blender toggle re-exports on edit.
 - [ ] Add role/palette UI, action/NLA selection, diagnostic reports, crop/padding controls, and 2D views.
 - [x] Add normal, depth, part_id, emission (unshaded colour for `emissive`/`style` roles, black elsewhere) passes whose encoding is documented and fixture-tested.
 - [ ] Add an approximate Geometry Nodes/GPU preview, clearly labeled as preview-only until parity tests pass.
@@ -109,7 +109,7 @@ No mode promises watertight output without topology prerequisites. The validator
 ### M4 — Optional products and integrations
 
 - [ ] Add multi-angle/turntable export after fixed camera views are stable.
-- [x] Gorecraft speckle parity as an opt-in `look.speckle: "gorecraft"` mode, tested against vectors from the GDScript algorithm (full rig adapter still pending; the left-handed world conversion stays on the consumer side).
+- [x] Gorecraft speckle parity as an opt-in `look.speckle: "gorecraft"` mode, tested against vectors from the game's own implementation (full rig adapter still pending; the left-handed world conversion stays on the consumer side).
 - [ ] Consider skinned meshes only after defining how animated deformation maps to stable part-space voxel identities.
 
 ## Non-goals for the first release

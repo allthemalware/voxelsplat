@@ -28,9 +28,11 @@ They are deliberately narrower than Blender's full animation model.
 
 ## Materials and roles
 
-Material slots must be assigned explicit semantic roles. Version one accepts:
+Material slots are assigned semantic roles. These have built-in colours:
 `bone`, `ash`, `rust`, `pitch`, `copper`, `frost`, `spark`, `blood`,
-`candle_amber`, `moss_green`, `water_blue`, `style`, and `custom`.
+`candle_amber`, `moss_green`, `water_blue`, `emissive`, and `style`. Other
+names, such as `custom`, are allowed but render grey unless the render palette
+gives them a colour; the extension warns about them on Validate.
 
 The extension exports one role per material slot as per-triangle roles (contract
 1.2), falling back to the part's role for slots without one.

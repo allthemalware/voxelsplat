@@ -2,7 +2,7 @@
 
 `voxelsplat-ffi` builds a `cdylib`/`rlib` with a narrow C interface. The
 hand-maintained header is `crates/voxelsplat-ffi/include/voxelsplat.h`.
-`vs_abi_version()` currently returns `1`; `vs_version()` returns a static,
+`vs_abi_version()` currently returns `2`; `vs_version()` returns a static,
 NUL-terminated crate version string.
 
 ## Status codes
@@ -14,7 +14,7 @@ NUL-terminated crate version string.
 | 2 | JSON parse error |
 | 3 | scene validation error |
 | 4 | voxelization/build error |
-| 5 | render/PNG encoding error |
+| 5 | render error (output too large) or PNG encoding error |
 | 99 | caught internal panic |
 
 Each non-zero status stores a descriptive message in thread-local storage.
@@ -40,4 +40,15 @@ readable throughout the synchronous call. No Rust panic crosses the ABI.
 `vs_validate_scene_json` parses and validates a scene. The render functions also
 validate; the PNG variant renders at integer scale 1 through 64 inclusive. An
 RGBA image is tightly packed, straight-alpha, row-major with a top-left origin.
-PNG bytes use the core renderer's deterministic encoder.
+PNG bytes use the core renderer's deterministic encoder. Output over the size
+limits in `docs/format.md` (after scaling) returns status 5; nothing is allocated.
+
+`VsImage.origin_x` and `origin_y` give the pixel position, from the top-left
+corner, where the scene origin projects; it may lie outside the image. Each
+image is cropped to its content, so align animation frames on this point rather
+than centring them.
+
+### ABI history
+
+- 2: `VsImage` gained `origin_x` and `origin_y` after `len`.
+- 1: first version.
