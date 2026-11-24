@@ -3,7 +3,7 @@
 //! Only IEEE basic operations are used, and every ordering is fully specified,
 //! so output is byte-identical across platforms and thread counts.
 
-use voxelsplat_contract::{RenderSettings, SpeckleMode};
+use voxelsplat_contract::{RenderSettings, SnapMode, SpeckleMode};
 
 use crate::{
     GridCoord,
@@ -13,6 +13,64 @@ use crate::{
     scene::VoxelScene,
     speckle, speckle_gorecraft,
 };
+
+/// Largest accepted width or height of any image this crate produces.
+pub const MAX_IMAGE_SIDE: u64 = 32_768;
+/// Largest accepted pixel count of any image this crate produces (256 MiB of RGBA).
+pub const MAX_IMAGE_PIXELS: u64 = 1 << 26;
+/// Splats projected further than this many pixels from the scene origin are rejected.
+const MAX_SCREEN_EXTENT: f64 = 1.0e9;
+/// Bias of [`SnapMode::Stable`], in splats. A power of two, so adding it is exact for
+/// every position within [`MAX_SCREEN_EXTENT`]; large enough to absorb the rounding
+/// noise of near-identity rotations (Blender writes 90-degree turns with entries
+/// around 4e-8), far too small to move a splat that is not on a half.
+const STABLE_SNAP_BIAS: f64 = 1.0 / 65_536.0;
+
+/// Snaps a position measured in splats to a whole splat index.
+fn snap(v: f64, mode: SnapMode) -> f64 {
+    match mode {
+        SnapMode::Nearest => v.round(),
+        SnapMode::Stable => (v + 0.5 + STABLE_SNAP_BIAS).floor(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderError {
+    /// The output would exceed [`MAX_IMAGE_SIDE`] or [`MAX_IMAGE_PIXELS`].
+    ImageTooLarge { width: u64, height: u64 },
+    /// A part projects too far from the scene origin to be drawn.
+    PartTooFar { part_id: String },
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ImageTooLarge { width, height } => write!(
+                f,
+                "image would be {width}x{height} pixels, over the limit of {MAX_IMAGE_SIDE} per side \
+                 and {MAX_IMAGE_PIXELS} in total; lower tile_px, splat_px, padding_px or the scale, \
+                 or bring the parts closer together"
+            ),
+            Self::PartTooFar { part_id } => write!(
+                f,
+                "part {part_id:?} projects more than {MAX_SCREEN_EXTENT} pixels from the scene origin"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+/// Rejects image sizes that would need an unreasonable allocation.
+pub fn check_size(width: u64, height: u64) -> Result<(), RenderError> {
+    if width > MAX_IMAGE_SIDE
+        || height > MAX_IMAGE_SIDE
+        || width.saturating_mul(height) > MAX_IMAGE_PIXELS
+    {
+        return Err(RenderError::ImageTooLarge { width, height });
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
@@ -57,9 +115,15 @@ impl Image {
     }
 
     /// Nearest-neighbour integer upscale for viewing.
-    pub fn scaled(&self, factor: u32) -> Image {
-        let f = factor.max(1) as usize;
-        let mut out = Image::new(self.width * factor.max(1), self.height * factor.max(1));
+    pub fn scaled(&self, factor: u32) -> Result<Image, RenderError> {
+        let factor = factor.max(1);
+        let (width, height) = (
+            u64::from(self.width) * u64::from(factor),
+            u64::from(self.height) * u64::from(factor),
+        );
+        check_size(width, height)?;
+        let f = factor as usize;
+        let mut out = Image::new(width as u32, height as u32);
         let row = self.width as usize * f * 4;
         for y in 0..self.height as usize {
             for x in 0..self.width as usize {
@@ -74,8 +138,19 @@ impl Image {
                 b[..row].copy_from_slice(&a[(y * f) * row..(y * f) * row + row]);
             }
         }
-        out
+        Ok(out)
     }
+}
+
+/// A rendered image and the pixel position of the scene origin in it.
+///
+/// `origin` is measured in pixel edges from the image's top-left corner and may lie
+/// outside the image. Frames of one animation share a fixed origin, so aligning frames
+/// on it keeps static parts still; scaling an image by `k` scales its origin by `k`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub image: Image,
+    pub origin: [i32; 2],
 }
 
 struct Splat {
@@ -105,6 +180,8 @@ pub struct Passes {
     pub part_id: Image,
     /// Unshaded palette colour for `emissive` and `style` roles; black elsewhere.
     pub emission: Image,
+    /// Where the scene origin lands; see [`Frame::origin`].
+    pub origin: [i32; 2],
 }
 
 fn shade(color: [u8; 3], factor: f64) -> [f64; 3] {
@@ -115,11 +192,20 @@ fn to_u8(v: f64) -> u8 {
     (v + 0.5).floor().clamp(0.0, 255.0) as u8
 }
 
-pub fn render(scene: &VoxelScene, settings: &RenderSettings) -> Image {
-    render_passes(scene, settings).color
+pub fn render(scene: &VoxelScene, settings: &RenderSettings) -> Result<Image, RenderError> {
+    Ok(render_passes(scene, settings)?.color)
 }
 
-pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Passes {
+/// Renders the colour image together with its scene-origin position.
+pub fn render_frame(scene: &VoxelScene, settings: &RenderSettings) -> Result<Frame, RenderError> {
+    let passes = render_passes(scene, settings)?;
+    Ok(Frame {
+        image: passes.color,
+        origin: passes.origin,
+    })
+}
+
+pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Result<Passes, RenderError> {
     let projector = Projector::new(settings.camera, settings.tile_px);
     let s = i64::from(settings.splat_px);
     let size = f64::from(scene.grid.voxel_size);
@@ -165,8 +251,13 @@ pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Passes {
             }
 
             let (sx, sy) = projector.project(center);
-            let kx = (sx / s as f64).round() as i64;
-            let ky = (sy / s as f64).round() as i64;
+            if !(sx.abs() <= MAX_SCREEN_EXTENT && sy.abs() <= MAX_SCREEN_EXTENT) {
+                return Err(RenderError::PartTooFar {
+                    part_id: part.id.clone(),
+                });
+            }
+            let kx = snap(sx / s as f64, settings.snap) as i64;
+            let ky = snap(sy / s as f64, settings.snap) as i64;
 
             let class = projector.shade_class(normal);
             let factor = match class {
@@ -228,17 +319,19 @@ pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Passes {
     }
     if min[0] == i64::MAX {
         let blank = Image::new(1, 1);
-        return Passes {
+        return Ok(Passes {
             color: blank.clone(),
             normal: blank.clone(),
             depth: blank.clone(),
             part_id: blank.clone(),
             emission: blank,
-        };
+            origin: [0, 0],
+        });
     }
     let pad = i64::from(settings.padding_px);
-    let width = (max[0] - min[0] + 2 * pad) as u32;
-    let height = (max[1] - min[1] + 2 * pad) as u32;
+    let (width, height) = (max[0] - min[0] + 2 * pad, max[1] - min[1] + 2 * pad);
+    check_size(width as u64, height as u64)?;
+    let (width, height) = (width as u32, height as u32);
     let mut image = Image::new(width, height);
     let mut normal = Image::new(width, height);
     let mut depth = Image::new(width, height);
@@ -281,13 +374,16 @@ pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Passes {
             part_id.fill_rect(x, y, w, w, [(id & 255) as u8, ((id >> 8) & 255) as u8, 0]);
         }
     }
-    Passes {
+    // The scene origin projects to unpadded screen position (0, 0). Splats lie within
+    // MAX_SCREEN_EXTENT of it and padding is capped, so the offsets fit in i32.
+    Ok(Passes {
         color: image,
         normal,
         depth,
         part_id,
         emission,
-    }
+        origin: [ox as i32, oy as i32],
+    })
 }
 
 #[cfg(test)]
@@ -307,8 +403,8 @@ mod tests {
             outline: None,
             ..RenderSettings::default()
         };
-        let p = render_passes(&scene, &settings);
-        assert_eq!(p.color, render(&scene, &settings));
+        let p = render_passes(&scene, &settings).unwrap();
+        assert_eq!(p.color, render(&scene, &settings).unwrap());
         for pass in [&p.normal, &p.depth, &p.part_id, &p.emission] {
             assert_eq!((pass.width, pass.height), (p.color.width, p.color.height));
             // With no halo every opaque colour pixel is an ink pixel, so alpha must match.
@@ -342,7 +438,7 @@ mod tests {
         let mut scene = cube_scene();
         let settings = RenderSettings::default();
         let dark = |s: &Scene| {
-            let p = render_passes(&build_voxel_scene(s).unwrap(), &settings);
+            let p = render_passes(&build_voxel_scene(s).unwrap(), &settings).unwrap();
             p.emission
                 .rgba
                 .chunks_exact(4)
@@ -362,7 +458,7 @@ mod tests {
             quantize: pal.clone(),
             ..RenderSettings::default()
         };
-        let img = render(&built, &settings);
+        let img = render(&built, &settings).unwrap();
         let mut seen = 0;
         for c in img.rgba.chunks_exact(4).filter(|c| c[3] == 255) {
             assert!(pal.contains(&[c[0], c[1], c[2]]));
@@ -377,9 +473,12 @@ mod tests {
         let base = RenderSettings::default();
         let mut gore = base.clone();
         gore.look.speckle = SpeckleMode::Gorecraft;
-        let (a, b) = (render(&built, &base), render(&built, &gore));
+        let (a, b) = (
+            render(&built, &base).unwrap(),
+            render(&built, &gore).unwrap(),
+        );
         assert_ne!(a, b);
-        assert_eq!(render(&built, &gore), b);
+        assert_eq!(render(&built, &gore).unwrap(), b);
         let alpha = |i: &Image| i.rgba.chunks_exact(4).map(|c| c[3]).collect::<Vec<_>>();
         assert_eq!(alpha(&a), alpha(&b));
     }
@@ -388,8 +487,8 @@ mod tests {
     fn rendering_is_deterministic_and_non_empty() {
         let scene = build_voxel_scene(&cube_scene()).unwrap();
         let settings = RenderSettings::default();
-        let a = render(&scene, &settings);
-        assert_eq!(a, render(&scene, &settings));
+        let a = render(&scene, &settings).unwrap();
+        assert_eq!(a, render(&scene, &settings).unwrap());
         assert!(a.rgba.chunks_exact(4).any(|p| p[3] == 255));
         assert!(a.width > 4 && a.height > 4);
     }
@@ -404,8 +503,8 @@ mod tests {
         mesh.triangle_roles[2] = 1;
         mesh.triangle_roles[3] = 1;
         let settings = RenderSettings::default();
-        let a = render(&build_voxel_scene(&plain).unwrap(), &settings);
-        let b = render(&build_voxel_scene(&mixed).unwrap(), &settings);
+        let a = render(&build_voxel_scene(&plain).unwrap(), &settings).unwrap();
+        let b = render(&build_voxel_scene(&mixed).unwrap(), &settings).unwrap();
         assert_ne!(a, b);
         for (p, q) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)) {
             assert_eq!(p[3], q[3]);
@@ -416,9 +515,9 @@ mod tests {
     fn four_rotation_steps_match_zero() {
         let scene = build_voxel_scene(&cube_scene()).unwrap();
         let mut settings = RenderSettings::default();
-        let zero = render(&scene, &settings);
+        let zero = render(&scene, &settings).unwrap();
         settings.camera.rotation_steps = 4;
-        assert_eq!(zero, render(&scene, &settings));
+        assert_eq!(zero, render(&scene, &settings).unwrap());
     }
 
     #[test]
@@ -426,7 +525,7 @@ mod tests {
         let mut raw = cube_scene();
         raw.parts[0].mesh.triangles.clear();
         let scene = build_voxel_scene(&raw).unwrap();
-        let image = render(&scene, &RenderSettings::default());
+        let image = render(&scene, &RenderSettings::default()).unwrap();
         assert_eq!((image.width, image.height), (1, 1));
         assert_eq!(image.pixel(0, 0)[3], 0);
     }
@@ -438,7 +537,7 @@ mod tests {
             outline: None,
             ..RenderSettings::default()
         };
-        let image = render(&scene, &settings);
+        let image = render(&scene, &settings).unwrap();
         assert!(
             !image
                 .rgba
@@ -448,10 +547,148 @@ mod tests {
     }
 
     #[test]
+    fn oversized_images_are_rejected_instead_of_allocated() {
+        assert!(check_size(MAX_IMAGE_SIDE, 1).is_ok());
+        assert!(check_size(MAX_IMAGE_SIDE + 1, 1).is_err());
+        assert!(check_size(16_384, 16_384).is_err());
+        assert!(Image::new(8_192, 8_192).scaled(64).is_err());
+
+        let mut far = cube_scene();
+        far.parts[0].transform[3] = 1.0e30;
+        let built = build_voxel_scene(&far).unwrap();
+        assert!(matches!(
+            render(&built, &RenderSettings::default()),
+            Err(RenderError::PartTooFar { .. })
+        ));
+
+        let mut spread = cube_scene();
+        let mut second = spread.parts[0].clone();
+        second.id = "second".to_owned();
+        second.transform[3] = 1.0e5;
+        spread.parts.push(second);
+        let built = build_voxel_scene(&spread).unwrap();
+        assert!(matches!(
+            render(&built, &RenderSettings::default()),
+            Err(RenderError::ImageTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn origin_stays_fixed_while_other_parts_move() {
+        let mut scene = cube_scene();
+        let mut moving = scene.parts[0].clone();
+        moving.id = "moving".to_owned();
+        moving.transform[3] = 3.0;
+        scene.parts.push(moving);
+        let settings = RenderSettings {
+            outline: None,
+            ..RenderSettings::default()
+        };
+        let frame = |offset: f32| {
+            let mut s = scene.clone();
+            s.parts[1].transform[3] += offset;
+            render_passes(&build_voxel_scene(&s).unwrap(), &settings).unwrap()
+        };
+        let (a, b) = (frame(0.0), frame(3.0));
+        assert_ne!(a.color.width, b.color.width);
+        // The first part (id 1) never moves, so its pixels relative to the origin must match.
+        let still = |p: &Passes| {
+            let mut px = Vec::new();
+            for y in 0..p.part_id.height {
+                for x in 0..p.part_id.width {
+                    if p.part_id.pixel(x, y) == [1, 0, 0, 255] {
+                        let (rx, ry) = (x as i32 - p.origin[0], y as i32 - p.origin[1]);
+                        px.push((rx, ry, p.color.pixel(x, y)));
+                    }
+                }
+            }
+            px
+        };
+        assert!(!still(&a).is_empty());
+        assert_eq!(still(&a), still(&b));
+    }
+
+    fn trap_scene() -> Scene {
+        serde_json::from_str(include_str!("../../../fixtures/trap.scene.json")).unwrap()
+    }
+
+    /// Moves the whole scene by `d` tiles. The grid is part-local, so cells (and speckle)
+    /// are unchanged.
+    fn shifted(scene: &Scene, d: [f32; 3]) -> Scene {
+        let mut s = scene.clone();
+        for part in s.parts.iter_mut().filter(|p| p.parent_id.is_none()) {
+            for k in 0..3 {
+                part.transform[4 * k + 3] += d[k];
+            }
+        }
+        s
+    }
+
+    fn frame(scene: &Scene, snap: SnapMode) -> Frame {
+        let settings = RenderSettings {
+            snap,
+            ..RenderSettings::default()
+        };
+        render_frame(&build_voxel_scene(scene).unwrap(), &settings).unwrap()
+    }
+
+    #[test]
+    fn snap_rules_round_halves_as_documented() {
+        assert_eq!(snap(-0.5, SnapMode::Nearest), -1.0);
+        assert_eq!(snap(7.5, SnapMode::Nearest), 8.0);
+        assert_eq!(snap(-0.5, SnapMode::Stable), 0.0);
+        assert_eq!(snap(7.5, SnapMode::Stable), 8.0);
+        assert_eq!(snap(0.5 - 1e-9, SnapMode::Stable), 1.0);
+        assert_eq!(snap(0.5 - 1e-4, SnapMode::Stable), 0.0);
+        assert_eq!(snap(-2.3, SnapMode::Stable), -2.0);
+        assert_eq!(snap(2.7, SnapMode::Stable), 3.0);
+    }
+
+    #[test]
+    fn stable_snap_moves_pixels_exactly_with_whole_tile_shifts() {
+        let base = trap_scene();
+        let a = frame(&base, SnapMode::Stable);
+        // Iso with 32 px tiles: +X is (+16, +8) px, +Y is (+16, -8) px.
+        for (d, px) in [([1.0, 0.0, 0.0], [16, 8]), ([0.0, -2.0, 0.0], [-32, 16])] {
+            let b = frame(&shifted(&base, d), SnapMode::Stable);
+            assert_eq!(a.image, b.image, "{d:?}");
+            assert_eq!([a.origin[0] - b.origin[0], a.origin[1] - b.origin[1]], px);
+        }
+        // The default rule breaks this on the trap, which is why the stable rule exists.
+        let n = frame(&base, SnapMode::Nearest);
+        assert_ne!(
+            n,
+            frame(&shifted(&base, [1.0, 0.0, 0.0]), SnapMode::Nearest)
+        );
+    }
+
+    #[test]
+    fn stable_snap_ignores_rotation_noise() {
+        // A quarter turn about Z, exact and as Blender stores it (cos 90 deg = -4.371139e-8).
+        let turn = |c: f32| {
+            let mut s = trap_scene();
+            let m = &mut s.parts[0].transform;
+            (m[0], m[1], m[4], m[5]) = (c, -1.0, 1.0, c);
+            s
+        };
+        let (exact, noisy) = (turn(0.0), turn(-4.371_139e-8));
+        // Snapping decides coverage. (Colours may still differ: the noise also breaks
+        // exact ties between normal components and between splat depths.)
+        let coverage = |f: Frame| {
+            let alpha: Vec<u8> = f.image.rgba.chunks_exact(4).map(|p| p[3]).collect();
+            (f.image.width, f.image.height, f.origin, alpha)
+        };
+        assert_eq!(
+            coverage(frame(&exact, SnapMode::Stable)),
+            coverage(frame(&noisy, SnapMode::Stable))
+        );
+    }
+
+    #[test]
     fn scaling_replicates_pixels() {
         let mut i = Image::new(2, 1);
         i.fill_rect(0, 0, 1, 1, [9, 9, 9]);
-        let s = i.scaled(2);
+        let s = i.scaled(2).unwrap();
         assert_eq!((s.width, s.height), (4, 2));
         assert_eq!(s.pixel(1, 1), [9, 9, 9, 255]);
         assert_eq!(s.pixel(2, 0)[3], 0);

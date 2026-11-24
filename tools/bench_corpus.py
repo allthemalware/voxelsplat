@@ -77,7 +77,7 @@ def make_scene(segments, radius, voxel_size, parts):
             "mesh": {"positions": positions, "triangles": triangles},
         })
     return {
-        "format_version": "1.2.0",
+        "format_version": "1.3.0",
         "grid": {"origin": [0.0, 0.0, 0.0], "voxel_size": voxel_size, "seed": 1},
         "topology_mode": "solid_required",
         "parts": scene_parts,

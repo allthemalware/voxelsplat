@@ -1,12 +1,5 @@
-"""VoxelSplat Blender extension."""
+"""VoxelSplat Blender extension. Metadata lives in blender_manifest.toml."""
 
-bl_info = {
-    "name": "VoxelSplat",
-    "author": "VoxelSplat contributors",
-    "version": (0, 1, 0),
-    "blender": (4, 2, 0),
-    "category": "3D View",
-}
 
 def register():
     from . import ui

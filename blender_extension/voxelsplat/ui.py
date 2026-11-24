@@ -54,6 +54,12 @@ class VoxelSplatSettings(PropertyGroup):
     rotation_steps: IntProperty(name="Rotation Steps", default=0, min=0, max=255)
     splat_px: IntProperty(name="Splat Pixels", default=2, min=1, max=64)
     outline: BoolProperty(name="Outline", default=True)
+    snap: EnumProperty(name="Snap", items=[
+        ("nearest", "Nearest", "Round halves away from zero (the original rule)"),
+        ("stable", "Stable",
+         "Halves always round the same way, so moves by whole splats shift pixels exactly "
+         "and rounding noise cannot flip splats; also removes the seam through the scene origin"),
+    ], default="nearest")
 
 
 class VOXELSPLAT_OT_validate(Operator):
@@ -155,16 +161,15 @@ class VOXELSPLAT_OT_export_png(_RenderOperator, Operator):
 
 
 def _render_frame(context, native, frame_number):
-    """Renders one scene frame; returns ((width, height, rgba), warnings)."""
+    """Renders one scene frame; returns ((width, height, rgba, origin), warnings)."""
     context.scene.frame_set(frame_number)
     context.view_layer.update()
     contract, errors, warnings = _contract(context)
     if errors:
         raise ValueError(f"Frame {frame_number}: {'; '.join(errors)}")
     payload = json.dumps(contract, allow_nan=False, separators=(",", ":"))
-    native.validate(payload)
-    width, height, rgba = native.render_rgba(payload)
-    return (int(width), int(height), bytes(rgba)), warnings
+    width, height, rgba, origin = native.render_frame(payload)
+    return (int(width), int(height), bytes(rgba), origin), warnings
 
 
 def _write_sheet(context, frames, output):
@@ -316,6 +321,7 @@ class VOXELSPLAT_PT_panel(Panel):
         layout.prop(settings, "rotation_steps")
         layout.prop(settings, "splat_px")
         layout.prop(settings, "outline")
+        layout.prop(settings, "snap")
         row = layout.row(align=True)
         row.operator("voxelsplat.validate")
         row.operator("voxelsplat.render_preview")

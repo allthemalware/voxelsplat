@@ -77,7 +77,7 @@ pub fn speckle(part_id: &str, cell: GridCoord, seed: u32) -> f32 {
     hash as f32 / u32::MAX as f32
 }
 
-/// Gorecraft's reference speckle (`trap_voxels.gd::_speckle`): a 32-bit mixer over
+/// The speckle of Gorecraft, the game this look comes from: a 32-bit mixer over
 /// the cell coordinates and the part's index in the rig. Returns `[0.0, 1.0]`.
 pub fn speckle_gorecraft(cell: GridCoord, part_index: u32) -> f32 {
     let mut value = 2_166_136_261_u32;
@@ -111,8 +111,8 @@ mod tests {
     }
 
     #[test]
-    fn gorecraft_speckle_matches_the_gdscript_reference_vectors() {
-        // Vectors computed by running trap_voxels.gd::_speckle's integer algorithm.
+    fn gorecraft_speckle_matches_the_reference_vectors() {
+        // Vectors computed by running the game's own integer implementation.
         let cases = [
             ((0, 0, 0), 0, 2_734_687_253_u32),
             ((3, -2, 7), 1, 2_445_741_279),

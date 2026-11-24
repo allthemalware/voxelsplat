@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub const FORMAT_VERSION: &str = "1.2.0";
+pub const FORMAT_VERSION: &str = "1.3.0";
 pub const SUPPORTED_MAJOR: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,8 +85,23 @@ pub enum SpeckleMode {
     /// FNV-1a over part ID, cell and seed.
     #[default]
     Fnv,
-    /// Gorecraft's 32-bit mixer over cell x, y, z and the part's index in the scene.
+    /// The 32-bit mixer from Gorecraft, the game this look comes from, over cell x, y, z
+    /// and the part's index in the scene.
     Gorecraft,
+}
+
+/// How projected splat positions snap to the splat grid (1.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapMode {
+    /// Round to nearest, halves away from zero. Not exact under translation: a
+    /// position at -0.5 snaps to -1 but at 7.5 snaps to 8.
+    #[default]
+    Nearest,
+    /// `floor(v + 0.5 + 2^-16)`: halves always round up, and positions within 2^-16 of
+    /// a splat below a half (rounding noise) round up too. Moving the scene by whole
+    /// splats moves every splat by exactly that much.
+    Stable,
 }
 
 /// Constants of the reference splat look. Shades multiply a colour; flecks are keyed on speckle.
@@ -132,6 +147,7 @@ pub struct RenderSettings {
     /// Final ink colours snap to the nearest entry (squared RGB distance, first wins ties); empty disables.
     pub quantize: Vec<[u8; 3]>,
     pub look: Look,
+    pub snap: SnapMode,
 }
 
 impl Default for RenderSettings {
@@ -145,6 +161,7 @@ impl Default for RenderSettings {
             palette: BTreeMap::new(),
             quantize: Vec::new(),
             look: Look::default(),
+            snap: SnapMode::Nearest,
         }
     }
 }
@@ -263,27 +280,19 @@ impl Scene {
                 });
             }
             part.mesh.validate(&part.id)?;
-            self.check_parent_chain(part)?;
+        }
+
+        // Every parent is known by now, so chains can be walked safely.
+        let by_id: BTreeMap<&str, &Part> = self
+            .parts
+            .iter()
+            .map(|part| (part.id.as_str(), part))
+            .collect();
+        for part in &self.parts {
+            check_parent_chain(&by_id, part)?;
         }
 
         Ok(())
-    }
-
-    fn check_parent_chain(&self, part: &Part) -> Result<(), ValidationError> {
-        let mut current = part;
-        for _ in 0..self.parts.len() {
-            let Some(parent_id) = &current.parent_id else {
-                return Ok(());
-            };
-            current = self
-                .parts
-                .iter()
-                .find(|candidate| &candidate.id == parent_id)
-                .expect("parents are checked before chains are walked");
-        }
-        Err(ValidationError::ParentCycle {
-            part_id: part.id.clone(),
-        })
     }
 
     pub fn render_settings(&self) -> RenderSettings {
@@ -291,10 +300,36 @@ impl Scene {
     }
 }
 
+fn check_parent_chain(by_id: &BTreeMap<&str, &Part>, part: &Part) -> Result<(), ValidationError> {
+    let mut current = part;
+    for _ in 0..by_id.len() {
+        let Some(parent_id) = &current.parent_id else {
+            return Ok(());
+        };
+        current = by_id
+            .get(parent_id.as_str())
+            .ok_or_else(|| ValidationError::UnknownParent {
+                part_id: current.id.clone(),
+                parent_id: parent_id.clone(),
+            })?;
+    }
+    Err(ValidationError::ParentCycle {
+        part_id: part.id.clone(),
+    })
+}
+
+/// Largest accepted `tile_px`.
+pub const MAX_TILE_PX: u32 = 4096;
+/// Largest accepted `padding_px`.
+pub const MAX_PADDING_PX: u32 = 4096;
+
 impl RenderSettings {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.tile_px == 0 {
+        if self.tile_px == 0 || self.tile_px > MAX_TILE_PX {
             return Err(ValidationError::InvalidRenderSetting("tile_px"));
+        }
+        if self.padding_px > MAX_PADDING_PX {
+            return Err(ValidationError::InvalidRenderSetting("padding_px"));
         }
         if self.splat_px == 0 || self.splat_px > 64 {
             return Err(ValidationError::InvalidRenderSetting("splat_px"));
@@ -493,6 +528,16 @@ mod tests {
             })
         );
 
+        // The chain from "a" reaches "b" before "b"'s own parent has been checked.
+        scene.parts = vec![part("a", Some("b")), part("b", Some("missing"))];
+        assert_eq!(
+            scene.validate(),
+            Err(ValidationError::UnknownParent {
+                part_id: "b".to_owned(),
+                parent_id: "missing".to_owned()
+            })
+        );
+
         scene.parts = vec![part("a", Some("b")), part("b", Some("a"))];
         assert_eq!(
             scene.validate(),
@@ -513,6 +558,29 @@ mod tests {
             scene.validate(),
             Err(ValidationError::InvalidRenderSetting("splat_px"))
         );
+
+        for (settings, name) in [
+            (
+                RenderSettings {
+                    tile_px: MAX_TILE_PX + 1,
+                    ..RenderSettings::default()
+                },
+                "tile_px",
+            ),
+            (
+                RenderSettings {
+                    padding_px: MAX_PADDING_PX + 1,
+                    ..RenderSettings::default()
+                },
+                "padding_px",
+            ),
+        ] {
+            scene.render = Some(settings);
+            assert_eq!(
+                scene.validate(),
+                Err(ValidationError::InvalidRenderSetting(name))
+            );
+        }
     }
 
     #[test]
@@ -525,6 +593,11 @@ mod tests {
         assert_eq!(settings.splat_px, 2);
         assert_eq!(settings.outline, None);
         assert_eq!(settings.look, Look::default());
+        assert_eq!(settings.snap, SnapMode::Nearest);
+
+        let stable: RenderSettings = serde_json::from_str(r#"{"snap":"stable"}"#).unwrap();
+        assert_eq!(stable.snap, SnapMode::Stable);
+        assert!(serde_json::from_str::<RenderSettings>(r#"{"snap":"other"}"#).is_err());
     }
 
     #[test]

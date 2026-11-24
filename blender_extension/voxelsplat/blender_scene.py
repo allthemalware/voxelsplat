@@ -4,7 +4,7 @@ import math
 
 import bpy
 
-from .contract import build_contract, stable_id, triangle_role_fields
+from .contract import build_contract, stable_id, triangle_role_fields, unknown_roles
 
 
 def collection_objects(collection):
@@ -31,16 +31,16 @@ def _visible_in_view_layer(obj, view_layer):
         return False
 
 
+def _material_role(material):
+    role = material.get("voxelsplat_role") if material else None
+    return role.strip() if isinstance(role, str) and role.strip() else None
+
+
 def _object_role(obj):
     explicit = obj.get("voxelsplat_role")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip(), None
-    roles = set()
-    for slot in obj.material_slots:
-        material = slot.material
-        role = material.get("voxelsplat_role") if material else None
-        if isinstance(role, str) and role.strip():
-            roles.add(role.strip())
+    roles = {role for role in (_material_role(slot.material) for slot in obj.material_slots) if role}
     if len(roles) == 1:
         return next(iter(roles)), None
     if len(roles) > 1:
@@ -72,6 +72,9 @@ def inspect_collection(collection, view_layer=None):
         role, warning = role_result if isinstance(role_result, tuple) else (role_result, None)
         if warning:
             warnings.append(f"{obj.name}: {warning}")
+        slot_roles = [_material_role(slot.material) for slot in obj.material_slots]
+        for unknown in unknown_roles([role, *filter(None, slot_roles)]):
+            warnings.append(f"{obj.name}: role '{unknown}' has no built-in colour and renders grey")
         if obj.parent and obj.parent.type == "MESH" and obj.parent not in objects:
             warnings.append(f"{obj.name}: parent {obj.parent.name} is not exported; exporting as a root")
     return objects, errors, warnings
@@ -105,14 +108,16 @@ def build_collection_contract(collection, settings, scene=None, view_layer=None)
         if parent is None:
             transform = obj.matrix_world
         else:
-            transform = obj.matrix_parent_inverse @ obj.matrix_basis
+            # Relative to the parent's final world matrix, so constraints, drivers and
+            # non-object parent types on either object are all captured.
+            try:
+                transform = parent.matrix_world.inverted() @ obj.matrix_world
+            except ValueError:
+                errors.append(f"{obj.name}: parent {parent.name} has a non-invertible transform (zero scale?)")
+                continue
         role_result = _object_role(obj)
         role = role_result[0] if isinstance(role_result, tuple) else role_result
-        slot_roles = []
-        for slot in obj.material_slots:
-            material = slot.material
-            material_role = material.get("voxelsplat_role") if material else None
-            slot_roles.append(material_role.strip() if isinstance(material_role, str) and material_role.strip() else role)
+        slot_roles = [_material_role(slot.material) or role for slot in obj.material_slots]
         mesh_data = {"positions": positions, "triangles": triangles}
         mesh_data.update(triangle_role_fields(role, triangle_material_indices, slot_roles))
         parts.append({
@@ -128,7 +133,10 @@ def build_collection_contract(collection, settings, scene=None, view_layer=None)
         "camera": {"kind": settings.camera_kind, "rotation_steps": settings.rotation_steps},
         "splat_px": settings.splat_px,
         "outline": [16, 14, 20] if settings.outline else None,
+        "snap": settings.snap,
     }
+    if errors:
+        return None, errors, warnings
     try:
         contract = build_contract(grid, settings.topology_mode, parts, render)
     except ValueError as exc:

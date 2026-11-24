@@ -18,7 +18,7 @@ use std::{
 };
 
 use voxelsplat_contract::Scene;
-use voxelsplat_core::{png_io, render::render, scene::build_voxel_scene};
+use voxelsplat_core::{png_io, render::render_frame, scene::build_voxel_scene};
 
 pub const VS_OK: i32 = 0;
 pub const VS_INVALID_ARGUMENT: i32 = 1;
@@ -27,7 +27,7 @@ pub const VS_VALIDATION_ERROR: i32 = 3;
 pub const VS_BUILD_ERROR: i32 = 4;
 pub const VS_RENDER_ERROR: i32 = 5;
 pub const VS_INTERNAL_PANIC: i32 = 99;
-pub const VS_ABI_VERSION: u32 = 1;
+pub const VS_ABI_VERSION: u32 = 2;
 
 #[repr(C)]
 #[derive(Debug, Default)]
@@ -36,6 +36,10 @@ pub struct VsImage {
     pub height: u32,
     pub rgba: *mut u8,
     pub len: usize,
+    /// Pixel position of the scene origin, measured from the top-left corner; it may
+    /// lie outside the image. Align animation frames on it.
+    pub origin_x: i32,
+    pub origin_y: i32,
 }
 
 #[repr(C)]
@@ -101,7 +105,7 @@ fn built_scene(scene: &Scene) -> Result<voxelsplat_core::scene::VoxelScene, (i32
     build_voxel_scene(scene).map_err(|error| (VS_BUILD_ERROR, error.to_string()))
 }
 
-/// Returns the ABI version, currently 1.
+/// Returns the ABI version, currently 2.
 #[unsafe(no_mangle)]
 pub extern "C" fn vs_abi_version() -> u32 {
     match catch_unwind(|| VS_ABI_VERSION) {
@@ -170,7 +174,10 @@ pub unsafe extern "C" fn vs_render_scene_json(
         let scene = parse_scene(json, json_len)?;
         validate_scene(&scene)?;
         let voxel_scene = built_scene(&scene)?;
-        let image = render(&voxel_scene, &scene.render_settings());
+        let frame = render_frame(&voxel_scene, &scene.render_settings())
+            .map_err(|error| (VS_RENDER_ERROR, error.to_string()))?;
+        let [origin_x, origin_y] = frame.origin;
+        let image = frame.image;
         let width = image.width;
         let height = image.height;
         let rgba = image.rgba.into_boxed_slice();
@@ -183,6 +190,8 @@ pub unsafe extern "C" fn vs_render_scene_json(
                 height,
                 rgba,
                 len,
+                origin_x,
+                origin_y,
             })
         };
         Ok(())
@@ -218,7 +227,9 @@ pub unsafe extern "C" fn vs_render_scene_png(
         let scene = parse_scene(json, json_len)?;
         validate_scene(&scene)?;
         let voxel_scene = built_scene(&scene)?;
-        let image = render(&voxel_scene, &scene.render_settings()).scaled(scale);
+        let image = render_frame(&voxel_scene, &scene.render_settings())
+            .and_then(|frame| frame.image.scaled(scale))
+            .map_err(|error| (VS_RENDER_ERROR, error.to_string()))?;
         let bytes = png_io::encode(&image)
             .map_err(|error| (VS_RENDER_ERROR, error.to_string()))?
             .into_boxed_slice();
@@ -364,6 +375,53 @@ mod tests {
             vs_bytes_free(&mut bytes);
             vs_bytes_free(ptr::null_mut());
             vs_image_free(ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn oversized_output_is_an_error_status_not_an_abort() {
+        let mut scene: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/cube.scene.json")).unwrap();
+        let mut far = scene["parts"][0].clone();
+        far["id"] = "far".into();
+        far["transform"][3] = 1.0e5.into();
+        scene["parts"].as_array_mut().unwrap().push(far);
+        let json = serde_json::to_vec(&scene).unwrap();
+        unsafe {
+            let mut image = VsImage::default();
+            assert_eq!(
+                vs_render_scene_json(json.as_ptr(), json.len(), &mut image),
+                VS_RENDER_ERROR
+            );
+            assert!(image.rgba.is_null());
+            let mut bytes = VsBytes::default();
+            let cube = include_bytes!("../../../fixtures/cube.scene.json");
+            assert_eq!(
+                vs_render_scene_png(cube.as_ptr(), cube.len(), 64, &mut bytes),
+                VS_OK
+            );
+            vs_bytes_free(&mut bytes);
+        }
+    }
+
+    #[test]
+    fn rendered_image_reports_the_scene_origin() {
+        let cube = include_bytes!("../../../fixtures/cube.scene.json");
+        unsafe {
+            let mut image = VsImage::default();
+            assert_eq!(
+                vs_render_scene_json(cube.as_ptr(), cube.len(), &mut image),
+                VS_OK
+            );
+            let scene: Scene = serde_json::from_slice(cube).unwrap();
+            let frame = render_frame(
+                &build_voxel_scene(&scene).unwrap(),
+                &scene.render_settings(),
+            )
+            .unwrap();
+            assert_eq!([image.origin_x, image.origin_y], frame.origin);
+            vs_image_free(&mut image);
+            assert_eq!((image.origin_x, image.origin_y), (0, 0));
         }
     }
 }

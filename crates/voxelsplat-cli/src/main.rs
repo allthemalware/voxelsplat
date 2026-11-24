@@ -14,7 +14,9 @@ const USAGE: &str = "usage:
   voxelsplat-cli inspect  <scene.json>
   voxelsplat-cli render   <scene.json> -o <out.png> [--scale N] [--json <meta.json>] [--passes <prefix>]
   voxelsplat-cli sheet    <scene.json>... -o <sheet.png> [--columns N] [--threads N] [--scale N]
-                          (also writes <sheet>.json with per-frame placement)
+                          (render settings come from the first scene; also writes
+                           <sheet>.json with per-frame placement and the scene
+                           origin's position in each cell)
   voxelsplat-cli bench    <scene.json> [--iterations N] [--threads N]
   voxelsplat-cli <scene.json>            (same as validate)";
 
@@ -73,8 +75,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-fn write_png(path: &str, image: &voxelsplat_core::render::Image) -> Result<(), String> {
-    let bytes = png_io::encode(image).map_err(|e| e.to_string())?;
+fn write_png(path: &str, image: &voxelsplat_core::render::Image, scale: u32) -> Result<(), String> {
+    let image = image.scaled(scale).map_err(|e| e.to_string())?;
+    let bytes = png_io::encode(&image).map_err(|e| e.to_string())?;
     fs::write(path, bytes).map_err(|e| format!("could not write {path}: {e}"))
 }
 
@@ -98,14 +101,17 @@ fn run(args: &[String]) -> Result<(), String> {
             scenes.push(build_voxel_scene(&scene).map_err(|e| format!("{path}: {e}"))?);
         }
         let out = opts.output.ok_or("sheet needs -o <sheet.png>")?;
-        let frames = render_frames(&scenes, &settings.unwrap(), opts.threads.unwrap_or(0));
-        let sheet = pack_sheet(&frames, opts.columns.unwrap_or(frames.len() as u32));
+        let frames = render_frames(&scenes, &settings.unwrap(), opts.threads.unwrap_or(0))
+            .map_err(|e| e.to_string())?;
+        let sheet = pack_sheet(&frames, opts.columns.unwrap_or(frames.len() as u32))
+            .map_err(|e| e.to_string())?;
         let scale = opts.scale.unwrap_or(1);
-        write_png(&out, &sheet.image.scaled(scale))?;
+        write_png(&out, &sheet.image, scale)?;
         let meta = json!({
             "image": { "width": sheet.image.width * scale, "height": sheet.image.height * scale },
             "scale": scale,
             "cell": { "width": sheet.cell_width * scale, "height": sheet.cell_height * scale },
+            "origin": { "x": sheet.origin[0] * scale as i32, "y": sheet.origin[1] * scale as i32 },
             "columns": sheet.columns,
             "frames": sheet.frames.iter().map(|f| json!({
                 "index": f.index, "source": opts.positional[f.index],
@@ -150,7 +156,8 @@ fn run(args: &[String]) -> Result<(), String> {
         _ => {
             let out = opts.output.ok_or("render needs -o <out.png>")?;
             let built = build_voxel_scene(&scene).map_err(|e| e.to_string())?;
-            let passes = render_passes(&built, &scene.render_settings());
+            let passes =
+                render_passes(&built, &scene.render_settings()).map_err(|e| e.to_string())?;
             let scale = opts.scale.unwrap_or(1);
             if let Some(prefix) = &opts.passes {
                 for (name, image) in [
@@ -159,15 +166,19 @@ fn run(args: &[String]) -> Result<(), String> {
                     ("id", &passes.part_id),
                     ("emission", &passes.emission),
                 ] {
-                    write_png(&format!("{prefix}_{name}.png"), &image.scaled(scale))?;
+                    write_png(&format!("{prefix}_{name}.png"), image, scale)?;
                 }
             }
-            let shown = passes.color.scaled(scale);
-            write_png(&out, &shown)?;
+            write_png(&out, &passes.color, scale)?;
+            let (width, height) = (passes.color.width * scale, passes.color.height * scale);
             if let Some(path) = opts.json {
                 let meta = json!({
-                    "image": { "width": shown.width, "height": shown.height },
+                    "image": { "width": width, "height": height },
                     "scale": scale,
+                    "origin": {
+                        "x": passes.origin[0] * scale as i32,
+                        "y": passes.origin[1] * scale as i32,
+                    },
                     "parts": built.parts.iter().map(|p| json!({
                         "id": p.id, "role": p.role, "strike": p.strike,
                         "exposed_cells": p.cells.len(),
@@ -184,7 +195,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 fs::write(&path, serde_json::to_string_pretty(&meta).unwrap())
                     .map_err(|e| format!("could not write {path}: {e}"))?;
             }
-            println!("wrote {out} ({}x{})", shown.width, shown.height);
+            println!("wrote {out} ({width}x{height})");
         }
     }
     Ok(())
@@ -203,7 +214,7 @@ fn bench(scene: &Scene, opts: &Options) -> Result<(), String> {
         let b = build_voxel_scene(scene).map_err(|e| e.to_string())?;
         build_ms.push(t.elapsed().as_secs_f64() * 1e3);
         let t = Instant::now();
-        let image = render(&b, &settings);
+        let image = render(&b, &settings).map_err(|e| e.to_string())?;
         render_ms.push(t.elapsed().as_secs_f64() * 1e3);
         std::hint::black_box(image);
         built = Some(b);
@@ -214,10 +225,10 @@ fn bench(scene: &Scene, opts: &Options) -> Result<(), String> {
     let frames = vec![built; 32];
     let threads = opts.threads.unwrap_or(0);
     let t = Instant::now();
-    let serial = render_frames(&frames, &settings, 1);
+    let serial = render_frames(&frames, &settings, 1).map_err(|e| e.to_string())?;
     let serial_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = Instant::now();
-    let parallel = render_frames(&frames, &settings, threads);
+    let parallel = render_frames(&frames, &settings, threads).map_err(|e| e.to_string())?;
     let parallel_ms = t.elapsed().as_secs_f64() * 1e3;
     if serial != parallel {
         return Err("parallel output differs from serial output".into());

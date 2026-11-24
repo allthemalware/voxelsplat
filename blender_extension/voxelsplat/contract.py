@@ -3,12 +3,20 @@
 import math
 import re
 
-FORMAT_VERSION = "1.2.0"
+FORMAT_VERSION = "1.3.0"
 TOPOLOGY_MODES = {"surface", "solid_required", "solid_fallback"}
-ROLES = {
+# Roles with a built-in colour in the renderer (crates/voxelsplat-core/src/palette.rs).
+# Any other role name renders grey unless the render palette gives it a colour.
+BUILTIN_ROLES = frozenset({
     "bone", "ash", "rust", "pitch", "copper", "frost", "spark", "blood",
-    "candle_amber", "moss_green", "water_blue", "style", "custom",
-}
+    "candle_amber", "moss_green", "water_blue", "emissive", "style",
+})
+
+
+def unknown_roles(roles, palette=None):
+    """Roles that have neither a built-in colour nor a palette override, sorted."""
+    palette = palette or {}
+    return sorted({role for role in roles if role not in BUILTIN_ROLES and role not in palette})
 _ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -122,7 +130,7 @@ def validate_contract(contract):
 
 
 def build_contract(grid, topology_mode, parts, render=None):
-    """Build and validate a JSON-compatible 1.2.0 contract from plain data."""
+    """Build and validate a JSON-compatible 1.3.0 contract from plain data."""
     contract = {
         "format_version": FORMAT_VERSION,
         "grid": {

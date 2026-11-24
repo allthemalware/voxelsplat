@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 import zlib
 import sys
@@ -6,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from voxelsplat.contract import build_contract, stable_id, triangle_role_fields, validate_contract
+from voxelsplat.contract import BUILTIN_ROLES, build_contract, stable_id, triangle_role_fields, unknown_roles, validate_contract
 from voxelsplat.sprite import assemble_sprite_sheet
 
 
@@ -19,12 +20,21 @@ class ContractTests(unittest.TestCase):
             "mesh": {"positions": [0, 0, 0], "triangles": []},
         }
         contract = build_contract({"origin": [0, 0, 0], "voxel_size": 0.25, "seed": 2}, "surface", [part])
-        self.assertEqual(contract["format_version"], "1.2.0")
+        self.assertEqual(contract["format_version"], "1.3.0")
         self.assertEqual(validate_contract(contract), [])
 
     def test_maps_material_roles_with_first_appearance_table(self):
         roles = triangle_role_fields("ash", [1, 0, 2, 1], ["ash", "copper", "frost"])
         self.assertEqual(roles, {"role_table": ["copper", "frost"], "triangle_roles": [1, 0, 2, 1]})
+
+    def test_matches_the_renderer_builtin_palette(self):
+        palette = (Path(__file__).resolve().parents[2] / "crates" / "voxelsplat-core" / "src" / "palette.rs").read_text()
+        builtin = palette[palette.index("fn builtin"):palette.index("_ => return None")]
+        self.assertEqual(BUILTIN_ROLES, set(re.findall(r'"([a-z_]+)" =>', builtin)))
+
+    def test_reports_roles_without_a_colour(self):
+        self.assertEqual(unknown_roles(["ash", "custom", "emissive", "glow", "custom"]), ["custom", "glow"])
+        self.assertEqual(unknown_roles(["custom"], {"custom": [1, 2, 3]}), [])
 
     def test_omits_roles_when_all_triangles_use_part_role(self):
         self.assertEqual(triangle_role_fields("ash", [0, 1, 2], ["ash", None]), {})
@@ -57,18 +67,28 @@ class ContractTests(unittest.TestCase):
 
 
 class SpriteTests(unittest.TestCase):
-    def test_pads_frames_and_emits_png_and_sidecar(self):
+    def test_aligns_frames_on_their_origin_and_emits_png_and_sidecar(self):
+        red, green, blue = (255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255)
         frames = [
-            (1, 1, bytes((255, 0, 0, 255))),
-            (2, 1, bytes((0, 255, 0, 255, 0, 0, 255, 255))),
+            # 1x1 frame whose origin is its bottom-left corner.
+            (1, 1, bytes(red), (0, 1)),
+            # 2x2 frame whose origin is one pixel in from the left, at its bottom.
+            (2, 2, bytes(green + blue + blue + green), (1, 2)),
         ]
         png, sidecar = assemble_sprite_sheet(frames, {"voxel_size": 0.5}, 24)
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(sidecar["frame_count"], 2)
-        self.assertEqual(sidecar["frame_size"], [2, 1])
-        self.assertEqual(sidecar["frame_offsets"], [{"x": 0, "y": 0}, {"x": 0, "y": 0}])
+        self.assertEqual(sidecar["frame_size"], [2, 2])
+        self.assertEqual(sidecar["origin"], [1, 2])
+        self.assertEqual(sidecar["frame_offsets"], [{"x": 1, "y": 1}, {"x": 0, "y": 0}])
         self.assertEqual(json.loads(json.dumps(sidecar))["fps"], 24)
-        self.assertGreater(len(zlib.decompress(_png_chunk(png, b"IDAT"))), 0)
+        rows = zlib.decompress(_png_chunk(png, b"IDAT"))
+        stride = 1 + 4 * 4
+        pixel = lambda x, y: tuple(rows[y * stride + 1 + x * 4:y * stride + 5 + x * 4])
+        # The red pixel sits just right of and above the shared origin, as it does in frame 0.
+        self.assertEqual(pixel(1, 1), red)
+        self.assertEqual(pixel(0, 1)[3], 0)
+        self.assertEqual([pixel(2, 0), pixel(3, 0), pixel(2, 1), pixel(3, 1)], [green, blue, blue, green])
 
 
 def _png_chunk(png, kind):

@@ -4,7 +4,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from voxelsplat_native import VoxelSplatError, load
+from voxelsplat_native import ABI_VERSION, VoxelSplatError, load
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,7 +78,7 @@ class NativeTests(unittest.TestCase):
         cls.scene = json.loads(cls.scene_bytes)
 
     def test_abi_and_golden_png_pixels(self):
-        self.assertEqual(self.native.abi_version, 1)
+        self.assertEqual(self.native.abi_version, ABI_VERSION)
         self.assertTrue(self.native.version)
         rendered = self.native.render_png(self.scene_bytes)
         golden = GOLDEN.read_bytes()
@@ -111,6 +111,32 @@ class NativeTests(unittest.TestCase):
         status = self.native._lib.vs_render_scene_json(None, 0, None)
         self.assertEqual(status, 1)
         self.assertIn("null", self.native._error_message())
+
+    def test_render_frame_origin_keeps_existing_pixels_in_place(self):
+        width, height, pixels, origin = self.native.render_frame(self.scene_bytes)
+        self.assertEqual(len(pixels), width * height * 4)
+        # A far copy of the base up and to the left grows the image on that side; the
+        # original drawing must keep its position relative to the origin.
+        grown = json.loads(self.scene_bytes)
+        extra = json.loads(json.dumps(grown["parts"][0]))
+        extra["id"] = "extra"
+        extra["transform"][3] -= 3.0
+        grown["parts"].append(extra)
+        big_w, big_h, big_pixels, big_origin = self.native.render_frame(json.dumps(grown))
+        dx, dy = big_origin[0] - origin[0], big_origin[1] - origin[1]
+        self.assertGreater(dx, 0)
+        self.assertGreater(dy, 0)
+        for y in range(height):
+            row = pixels[y * width * 4:(y + 1) * width * 4]
+            start = ((y + dy) * big_w + dx) * 4
+            self.assertEqual(big_pixels[start:start + width * 4], row)
+
+        # Parts 100,000 tiles apart would need a gigantic image: refused, not allocated.
+        too_big = json.loads(json.dumps(grown))
+        too_big["parts"][-1]["transform"][3] = 1.0e5
+        with self.assertRaises(VoxelSplatError) as error:
+            self.native.render_frame(json.dumps(too_big))
+        self.assertEqual(error.exception.status, 5)
 
     def test_repeated_render_and_free(self):
         for _ in range(200):

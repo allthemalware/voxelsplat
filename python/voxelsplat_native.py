@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 
 
+ABI_VERSION = 2
+
+
 class VoxelSplatError(RuntimeError):
     """Native operation failed; ``status`` is the C ABI status code."""
 
@@ -24,6 +27,8 @@ class _VsImage(ctypes.Structure):
         ("height", ctypes.c_uint32),
         ("rgba", ctypes.POINTER(ctypes.c_uint8)),
         ("len", ctypes.c_size_t),
+        ("origin_x", ctypes.c_int32),
+        ("origin_y", ctypes.c_int32),
     ]
 
 
@@ -31,7 +36,8 @@ class _VsBytes(ctypes.Structure):
     _fields_ = [("ptr", ctypes.POINTER(ctypes.c_uint8)), ("len", ctypes.c_size_t)]
 
 
-def _library_names() -> tuple[str, ...]:
+def library_names() -> tuple[str, ...]:
+    """File names of the native library on this platform."""
     if sys.platform == "win32":
         return ("voxelsplat_ffi.dll",)
     if sys.platform == "darwin":
@@ -44,7 +50,7 @@ def _load_library(path: str | os.PathLike[str] | None) -> ctypes.CDLL:
         return ctypes.CDLL(os.fspath(path))
 
     module_dir = Path(__file__).resolve().parent
-    names = _library_names()
+    names = library_names()
     candidates = [module_dir / "lib" / name for name in names]
     configured = os.environ.get("VOXELSPLAT_LIB")
     if configured:
@@ -91,8 +97,10 @@ class Native:
         library.vs_last_error_message.restype = ctypes.c_size_t
 
         self.abi_version = int(library.vs_abi_version())
-        if self.abi_version != 1:
-            raise RuntimeError(f"unsupported voxelsplat ABI version {self.abi_version}; expected 1")
+        if self.abi_version != ABI_VERSION:
+            raise RuntimeError(
+                f"unsupported voxelsplat ABI version {self.abi_version}; expected {ABI_VERSION}"
+            )
         version_ptr = library.vs_version()
         if not version_ptr:
             raise RuntimeError("voxelsplat_ffi returned a null version string")
@@ -120,16 +128,26 @@ class Native:
         buffer, length = self._json_buffer(scene_json)
         self._check(self._lib.vs_validate_scene_json(buffer, length))
 
-    def render_rgba(self, scene_json: str | bytes) -> tuple[int, int, bytes]:
+    def render_frame(self, scene_json: str | bytes) -> tuple[int, int, bytes, tuple[int, int]]:
+        """Render RGBA pixels plus the scene origin's pixel position ``(x, y)``.
+
+        The origin is measured from the image's top-left corner and may lie outside
+        the image. Aligning animation frames on it keeps static parts still.
+        """
         buffer, length = self._json_buffer(scene_json)
         image = _VsImage()
         status = self._lib.vs_render_scene_json(buffer, length, ctypes.byref(image))
         try:
             self._check(status)
             pixels = ctypes.string_at(image.rgba, image.len)
-            return int(image.width), int(image.height), pixels
+            origin = (int(image.origin_x), int(image.origin_y))
+            return int(image.width), int(image.height), pixels, origin
         finally:
             self._lib.vs_image_free(ctypes.byref(image))
+
+    def render_rgba(self, scene_json: str | bytes) -> tuple[int, int, bytes]:
+        width, height, pixels, _ = self.render_frame(scene_json)
+        return width, height, pixels
 
     def render_png(self, scene_json: str | bytes, scale: int = 1) -> bytes:
         buffer, length = self._json_buffer(scene_json)
@@ -143,5 +161,5 @@ class Native:
 
 
 def load(path: str | None = None) -> Native:
-    """Load a native library, checking that it implements ABI version 1."""
+    """Load a native library, checking that it implements ``ABI_VERSION``."""
     return Native(_load_library(path))

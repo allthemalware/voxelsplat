@@ -23,6 +23,9 @@ typedef struct VsImage {
     uint32_t height;
     uint8_t *rgba;
     size_t len;
+    /* Pixel position of the scene origin from the top-left corner; may lie outside the image. */
+    int32_t origin_x;
+    int32_t origin_y;
 } VsImage;
 
 typedef struct VsBytes {

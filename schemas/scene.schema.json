@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://voxelsplat.dev/schema/scene-1.2.0.json",
+  "$id": "https://raw.githubusercontent.com/allthemalware/voxelsplat/main/schemas/scene.schema.json",
   "title": "VoxelSplat scene contract",
   "type": "object",
   "required": ["format_version", "grid", "topology_mode", "parts"],
@@ -46,12 +46,13 @@
             "rotation_steps": { "type": "integer", "minimum": 0, "maximum": 255 }
           }
         },
-        "tile_px": { "type": "integer", "minimum": 1 },
+        "tile_px": { "type": "integer", "minimum": 1, "maximum": 4096 },
         "splat_px": { "type": "integer", "minimum": 1, "maximum": 64 },
-        "padding_px": { "type": "integer", "minimum": 0 },
+        "padding_px": { "type": "integer", "minimum": 0, "maximum": 4096 },
         "outline": { "oneOf": [{ "$ref": "#/$defs/rgb" }, { "type": "null" }] },
         "palette": { "type": "object", "additionalProperties": { "$ref": "#/$defs/rgb" } },
         "quantize": { "type": "array", "items": { "$ref": "#/$defs/rgb" } },
+        "snap": { "enum": ["nearest", "stable"] },
         "look": {
           "type": "object",
           "properties": {
