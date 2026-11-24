@@ -9,7 +9,7 @@ from voxelsplat_native import ABI_VERSION, VoxelSplatError, load
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / "fixtures" / "trap.scene.json"
-GOLDEN = ROOT / "fixtures" / "golden" / "trap_iso0.png"
+GOLDEN = ROOT / "fixtures" / "golden" / "trap_iso0_stable.png"
 
 
 def decode_png(data: bytes) -> tuple[int, int, bytes]:

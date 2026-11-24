@@ -11,7 +11,10 @@ use std::sync::{
 use voxelsplat_contract::RenderSettings;
 
 use crate::{
-    render::{Frame, Image, RenderError, check_size, render_frame},
+    render::{
+        DepthRange, Frame, Image, Passes, RenderError, check_size, depth_range, render_frame,
+        render_passes_with_depth,
+    },
     scene::VoxelScene,
 };
 
@@ -24,35 +27,59 @@ pub fn render_frames(
     settings: &RenderSettings,
     threads: usize,
 ) -> Result<Vec<Frame>, RenderError> {
+    parallel_map(scenes, threads, |scene| render_frame(scene, settings))
+}
+
+/// Renders every pass of every scene. Depth is normalized over the splats of all
+/// frames together, so a part keeps its depth grey while other parts move.
+pub fn render_pass_frames(
+    scenes: &[VoxelScene],
+    settings: &RenderSettings,
+    threads: usize,
+) -> Result<Vec<Passes>, RenderError> {
+    let ranges = parallel_map(scenes, threads, |scene| depth_range(scene, settings))?;
+    let range = ranges.into_iter().flatten().reduce(DepthRange::union);
+    parallel_map(scenes, threads, |scene| {
+        render_passes_with_depth(scene, settings, range)
+    })
+}
+
+/// Applies `f` to every item with up to `threads` workers (0 = available parallelism),
+/// keeping input order. Returns the error of the lowest-index failing item.
+fn parallel_map<T, F>(items: &[VoxelScene], threads: usize, f: F) -> Result<Vec<T>, RenderError>
+where
+    T: Send,
+    F: Fn(&VoxelScene) -> Result<T, RenderError> + Sync,
+{
     let workers = if threads == 0 {
         std::thread::available_parallelism().map_or(1, |n| n.get())
     } else {
         threads
     }
-    .min(scenes.len().max(1));
+    .min(items.len().max(1));
 
     if workers <= 1 {
-        return scenes.iter().map(|s| render_frame(s, settings)).collect();
+        return items.iter().map(f).collect();
     }
 
     let next = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<Frame, RenderError>>>> =
-        scenes.iter().map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<Result<T, RenderError>>>> =
+        items.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(scene) = scenes.get(i) else { break };
-                    let frame = render_frame(scene, settings);
-                    *slots[i].lock().unwrap() = Some(frame);
+                    let Some(item) = items.get(i) else { break };
+                    let result = f(item);
+                    *slots[i].lock().unwrap() = Some(result);
                 }
             });
         }
     });
     slots
         .into_iter()
-        .map(|slot| slot.into_inner().unwrap().expect("every frame is rendered"))
+        .map(|slot| slot.into_inner().unwrap().expect("every item is processed"))
         .collect()
 }
 
@@ -169,6 +196,61 @@ mod tests {
             );
         }
         assert_eq!(one.len(), scenes.len());
+    }
+
+    #[test]
+    fn pass_frames_share_one_depth_scale() {
+        let raw: Scene =
+            serde_json::from_str(include_str!("../../../fixtures/trap.scene.json")).unwrap();
+        let settings = RenderSettings {
+            outline: None,
+            ..RenderSettings::default()
+        };
+        // Lifting the ram changes the frame's depth range but not the base's depths.
+        let posed = |dz: f32| {
+            let mut s = raw.clone();
+            s.parts[1].transform[11] += dz;
+            build_voxel_scene(&s).unwrap()
+        };
+        let scenes = [posed(0.0), posed(2.0)];
+        // Depth greys of pixels showing the base (part 1) in both frames, compared at
+        // the same offset from the scene origin.
+        let base_pairs = |p: &[Passes]| {
+            let (a, b) = (&p[0], &p[1]);
+            let mut pairs = Vec::new();
+            for y in 0..a.color.height {
+                for x in 0..a.color.width {
+                    let bx = x as i32 - a.origin[0] + b.origin[0];
+                    let by = y as i32 - a.origin[1] + b.origin[1];
+                    if bx < 0 || by < 0 || bx >= b.color.width as i32 || by >= b.color.height as i32
+                    {
+                        continue;
+                    }
+                    let (bx, by) = (bx as u32, by as u32);
+                    let base = |p: &Passes, x, y| {
+                        let id = p.part_id.pixel(x, y);
+                        id[3] == 255 && id[0] == 1
+                    };
+                    if base(a, x, y) && base(b, bx, by) {
+                        pairs.push((a.depth.pixel(x, y)[0], b.depth.pixel(bx, by)[0]));
+                    }
+                }
+            }
+            assert!(!pairs.is_empty());
+            pairs
+        };
+        let alone: Vec<Passes> = scenes
+            .iter()
+            .map(|s| crate::render::render_passes(s, &settings).unwrap())
+            .collect();
+        assert!(base_pairs(&alone).iter().any(|(a, b)| a != b));
+
+        let shared = render_pass_frames(&scenes, &settings, 1).unwrap();
+        assert!(base_pairs(&shared).iter().all(|(a, b)| a == b));
+        for (a, b) in alone.iter().zip(&shared) {
+            assert_eq!(a.color, b.color);
+        }
+        assert_eq!(shared, render_pass_frames(&scenes, &settings, 4).unwrap());
     }
 
     #[test]

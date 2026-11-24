@@ -168,7 +168,8 @@ struct Splat {
 /// Colour image plus auxiliary passes sharing its dimensions and splat coverage.
 ///
 /// - `normal`: camera-rotated surface normal encoded as `round((n * 0.5 + 0.5) * 255)`.
-/// - `depth`: grey `1..=255` (255 nearest) normalized over the drawn splats' depth range.
+/// - `depth`: grey `1..=255` (255 nearest) normalized over the drawn splats' depth range,
+///   or over a given [`DepthRange`] (see [`render_passes_with_depth`]).
 /// - `part_id`: red = low byte, green = high byte of `part_index + 1`; blue 0.
 ///
 /// Auxiliary pixels are opaque only where an ink splat is visible (halos are excluded).
@@ -205,7 +206,65 @@ pub fn render_frame(scene: &VoxelScene, settings: &RenderSettings) -> Result<Fra
     })
 }
 
+/// Camera depth range that the depth pass maps to grey 1 (`far`) through 255 (`near`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    pub far: f64,
+    pub near: f64,
+}
+
+impl DepthRange {
+    /// The smallest range covering both.
+    pub fn union(self, other: DepthRange) -> DepthRange {
+        DepthRange {
+            far: self.far.min(other.far),
+            near: self.near.max(other.near),
+        }
+    }
+}
+
+/// Depth range of the splats a render would draw; `None` when it draws none.
+pub fn depth_range(
+    scene: &VoxelScene,
+    settings: &RenderSettings,
+) -> Result<Option<DepthRange>, RenderError> {
+    Ok(range_of(&gather(scene, settings)?))
+}
+
+fn range_of(parts: &[(f64, usize, Vec<Splat>)]) -> Option<DepthRange> {
+    parts
+        .iter()
+        .flat_map(|(_, _, splats)| splats.iter().map(|sp| sp.depth))
+        .fold(None, |range: Option<DepthRange>, d| {
+            let here = DepthRange { far: d, near: d };
+            Some(range.map_or(here, |r| r.union(here)))
+        })
+}
+
+/// Renders every pass, normalizing depth over this render's own splats.
 pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Result<Passes, RenderError> {
+    render_passes_with_depth(scene, settings, None)
+}
+
+/// Renders every pass, mapping depth through `depth` when given (depths outside it
+/// clamp to 1 or 255) or else over this render's own splats. Frames of one animation
+/// rendered with the union of their [`depth_range`]s share one depth scale.
+pub fn render_passes_with_depth(
+    scene: &VoxelScene,
+    settings: &RenderSettings,
+    depth: Option<DepthRange>,
+) -> Result<Passes, RenderError> {
+    let parts = gather(scene, settings)?;
+    let depth_range = depth.or_else(|| range_of(&parts));
+    raster(&parts, settings, depth_range)
+}
+
+/// Projects, shades and orders the visible splats: parts back to front, each part's
+/// splats back to front. Entries are (part depth, part index, splats).
+fn gather(
+    scene: &VoxelScene,
+    settings: &RenderSettings,
+) -> Result<Vec<(f64, usize, Vec<Splat>)>, RenderError> {
     let projector = Projector::new(settings.camera, settings.tile_px);
     let s = i64::from(settings.splat_px);
     let size = f64::from(scene.grid.voxel_size);
@@ -305,10 +364,18 @@ pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Result<Pa
         parts.push((part_depth, index, splats));
     }
     parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    Ok(parts)
+}
 
+fn raster(
+    parts: &[(f64, usize, Vec<Splat>)],
+    settings: &RenderSettings,
+    depth_range: Option<DepthRange>,
+) -> Result<Passes, RenderError> {
+    let s = i64::from(settings.splat_px);
     let mut min = [i64::MAX; 2];
     let mut max = [i64::MIN; 2];
-    for (_, _, splats) in &parts {
+    for (_, _, splats) in parts {
         for sp in splats {
             let halo_pad = if sp.halo.is_some() { s } else { 0 };
             min[0] = min[0].min(sp.x - halo_pad);
@@ -337,16 +404,14 @@ pub fn render_passes(scene: &VoxelScene, settings: &RenderSettings) -> Result<Pa
     let mut depth = Image::new(width, height);
     let mut part_id = Image::new(width, height);
     let mut emission = Image::new(width, height);
-    let (far, near) = parts
-        .iter()
-        .flat_map(|(_, _, splats)| splats.iter().map(|sp| sp.depth))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
-            (lo.min(d), hi.max(d))
-        });
+    let DepthRange { far, near } = depth_range.unwrap_or(DepthRange {
+        far: 0.0,
+        near: 0.0,
+    });
     let ox = pad - min[0];
     let oy = pad - min[1];
 
-    for (_, index, splats) in &parts {
+    for (_, index, splats) in parts {
         for sp in splats {
             if let Some(halo) = sp.halo {
                 image.fill_rect(

@@ -81,12 +81,12 @@ flecks). Both are covered by test vectors.
 - Rotation steps are counter-clockwise quarter turns about +Z.
 - Snapping (1.3): each splat's projected position, measured in splats, snaps to a
   whole splat by `render.snap`:
-  - `nearest` (default): round to nearest, halves away from zero. Halves are
+  - `nearest`: round to nearest, halves away from zero. Halves are
     common (with the default grid, projected positions are multiples of a quarter
     splat), and this rule treats them differently either side of zero: shifting
     the scene by whole splats can move some splats by one more, and a one-splat
     seam can open through the scene origin.
-  - `stable`: `floor(v + 0.5 + 2^-16)`. Halves always round up, so moving the
+  - `stable` (default): `floor(v + 0.5 + 2^-16)`. Halves always round up, so moving the
     scene by whole splats moves every splat by exactly that much, and positions
     within 2^-16 of a splat below a half (rounding noise, such as Blender's
     near-zero entries in 90-degree rotation matrices) round up as well.

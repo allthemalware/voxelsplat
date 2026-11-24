@@ -28,14 +28,15 @@ Download the ZIP for your platform from the releases page, then in Blender use P
 cargo run -p voxelsplat-cli -- validate fixtures/trap.scene.json
 cargo run -p voxelsplat-cli -- render fixtures/trap.scene.json -o trap.png --scale 4 \
     --json trap.json --passes trap          # also writes trap_{normal,depth,id,emission}.png
-cargo run -p voxelsplat-cli -- sheet frame1.json frame2.json -o sheet.png --columns 8
-                                            # also writes sheet.json
+cargo run -p voxelsplat-cli -- sheet frame1.json frame2.json -o sheet.png --columns 8 \
+    --passes sheet                          # also writes sheet.json and sheet_{normal,depth,id,emission}.png
 cargo run --release -p voxelsplat-cli -- bench fixtures/trap.scene.json
 ```
 
-For animation, set `"render": {"snap": "stable"}` (or **Snap: Stable** in Blender):
-splats then move exactly with whole-splat moves and do not flicker from rounding
-noise. See `docs/format.md`.
+Splats snap to the pixel grid with the `stable` rule by default, so parts moved
+by whole splats shift exactly and rounding noise does not make them flicker.
+`"render": {"snap": "nearest"}` (or **Snap: Nearest** in Blender) selects the
+original rounding rule. See `docs/format.md`.
 
 Each render is cropped to its content, and its metadata (`--json`, the sheet
 sidecar, and `VsImage` in the C interface) gives the pixel position of the scene
@@ -44,7 +45,8 @@ stay still between frames.
 
 Auxiliary passes (`render_passes`): `normal` encodes the camera-rotated normal as
 `round((n*0.5+0.5)*255)`; `depth` is grey 1..=255 (255 nearest) normalized over
-the drawn splats of each frame; `part_id` stores `part_index + 1` in red (low)
+the drawn splats of the render, or of all frames together for `sheet --passes`, so
+a part keeps its grey while others move; `part_id` stores `part_index + 1` in red (low)
 and green (high); `emission` holds the unshaded palette colour of `emissive` and
 `style` splats and is black elsewhere. They are opaque only where an ink splat
 is visible.

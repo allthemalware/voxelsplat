@@ -3,9 +3,9 @@ use std::{env, fs, process::ExitCode, time::Instant};
 use serde_json::json;
 use voxelsplat_contract::Scene;
 use voxelsplat_core::{
-    batch::{pack_sheet, render_frames},
+    batch::{pack_sheet, render_frames, render_pass_frames},
     png_io,
-    render::{render, render_passes},
+    render::{Frame, render, render_passes},
     scene::{VoxelScene, build_voxel_scene},
 };
 
@@ -14,9 +14,11 @@ const USAGE: &str = "usage:
   voxelsplat-cli inspect  <scene.json>
   voxelsplat-cli render   <scene.json> -o <out.png> [--scale N] [--json <meta.json>] [--passes <prefix>]
   voxelsplat-cli sheet    <scene.json>... -o <sheet.png> [--columns N] [--threads N] [--scale N]
+                          [--passes <prefix>]
                           (render settings come from the first scene; also writes
                            <sheet>.json with per-frame placement and the scene
-                           origin's position in each cell)
+                           origin's position in each cell; --passes writes matching
+                           sheets of every pass, with one depth scale for all frames)
   voxelsplat-cli bench    <scene.json> [--iterations N] [--threads N]
   voxelsplat-cli <scene.json>            (same as validate)";
 
@@ -101,11 +103,42 @@ fn run(args: &[String]) -> Result<(), String> {
             scenes.push(build_voxel_scene(&scene).map_err(|e| format!("{path}: {e}"))?);
         }
         let out = opts.output.ok_or("sheet needs -o <sheet.png>")?;
-        let frames = render_frames(&scenes, &settings.unwrap(), opts.threads.unwrap_or(0))
-            .map_err(|e| e.to_string())?;
-        let sheet = pack_sheet(&frames, opts.columns.unwrap_or(frames.len() as u32))
-            .map_err(|e| e.to_string())?;
+        let (settings, threads) = (settings.unwrap(), opts.threads.unwrap_or(0));
+        let columns = opts.columns.unwrap_or(scenes.len() as u32);
         let scale = opts.scale.unwrap_or(1);
+        let frames = match &opts.passes {
+            None => render_frames(&scenes, &settings, threads).map_err(|e| e.to_string())?,
+            Some(prefix) => {
+                let passes =
+                    render_pass_frames(&scenes, &settings, threads).map_err(|e| e.to_string())?;
+                type Pick = fn(&voxelsplat_core::render::Passes) -> &voxelsplat_core::render::Image;
+                let picks: [(&str, Pick); 4] = [
+                    ("normal", |p| &p.normal),
+                    ("depth", |p| &p.depth),
+                    ("id", |p| &p.part_id),
+                    ("emission", |p| &p.emission),
+                ];
+                for (name, pick) in picks {
+                    let frames: Vec<Frame> = passes
+                        .iter()
+                        .map(|p| Frame {
+                            image: pick(p).clone(),
+                            origin: p.origin,
+                        })
+                        .collect();
+                    let sheet = pack_sheet(&frames, columns).map_err(|e| e.to_string())?;
+                    write_png(&format!("{prefix}_{name}.png"), &sheet.image, scale)?;
+                }
+                passes
+                    .into_iter()
+                    .map(|p| Frame {
+                        image: p.color,
+                        origin: p.origin,
+                    })
+                    .collect()
+            }
+        };
+        let sheet = pack_sheet(&frames, columns).map_err(|e| e.to_string())?;
         write_png(&out, &sheet.image, scale)?;
         let meta = json!({
             "image": { "width": sheet.image.width * scale, "height": sheet.image.height * scale },

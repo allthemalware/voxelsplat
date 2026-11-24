@@ -96,11 +96,11 @@ pub enum SpeckleMode {
 pub enum SnapMode {
     /// Round to nearest, halves away from zero. Not exact under translation: a
     /// position at -0.5 snaps to -1 but at 7.5 snaps to 8.
-    #[default]
     Nearest,
     /// `floor(v + 0.5 + 2^-16)`: halves always round up, and positions within 2^-16 of
     /// a splat below a half (rounding noise) round up too. Moving the scene by whole
     /// splats moves every splat by exactly that much.
+    #[default]
     Stable,
 }
 
@@ -161,7 +161,7 @@ impl Default for RenderSettings {
             palette: BTreeMap::new(),
             quantize: Vec::new(),
             look: Look::default(),
-            snap: SnapMode::Nearest,
+            snap: SnapMode::Stable,
         }
     }
 }
@@ -593,10 +593,10 @@ mod tests {
         assert_eq!(settings.splat_px, 2);
         assert_eq!(settings.outline, None);
         assert_eq!(settings.look, Look::default());
-        assert_eq!(settings.snap, SnapMode::Nearest);
+        assert_eq!(settings.snap, SnapMode::Stable);
 
-        let stable: RenderSettings = serde_json::from_str(r#"{"snap":"stable"}"#).unwrap();
-        assert_eq!(stable.snap, SnapMode::Stable);
+        let nearest: RenderSettings = serde_json::from_str(r#"{"snap":"nearest"}"#).unwrap();
+        assert_eq!(nearest.snap, SnapMode::Nearest);
         assert!(serde_json::from_str::<RenderSettings>(r#"{"snap":"other"}"#).is_err());
     }
 
