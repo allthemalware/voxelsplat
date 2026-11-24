@@ -68,6 +68,17 @@ def main():
     child["voxelsplat_role"] = "glow"
     _, _, role_warnings = inspect_collection(collection, bpy.context.view_layer)
     assert any("role 'glow' has no built-in colour" in warning for warning in role_warnings), role_warnings
+    _, _, role_warnings = inspect_collection(collection, bpy.context.view_layer, {"glow": [255, 0, 0]})
+    assert not any("no built-in colour" in warning for warning in role_warnings), role_warnings
+    entry = type("Entry", (), {"role": "glow", "color": (1.0, 0.0, 0.0)})()
+    settings.palette = [entry]
+    palette_contract, errors, _ = build_collection_contract(collection, settings)
+    assert not errors, errors
+    assert palette_contract["render"]["palette"] == {"glow": [255, 0, 0]}
+    settings.palette = [entry, entry]
+    _, errors, _ = build_collection_contract(collection, settings)
+    assert errors == ["Palette lists role 'glow' more than once"], errors
+    del settings.palette
     del child["voxelsplat_role"]
     child["voxelsplat_id"] = "smoke_base"
     _, duplicate_errors, _ = inspect_collection(collection, bpy.context.view_layer)
@@ -161,9 +172,38 @@ def check_operator(collection):
         image = bpy.data.images["VoxelSplat Preview"]
         assert image.colorspace_settings.name == "Non-Color"
         assert any(image.pixels[i + 3] == 1.0 for i in range(0, len(image.pixels), 4))
+        # The preview holds the rendered colours, not a blank image.
+        native, payload, _ = voxelsplat.ui._validated_json(bpy.context)
+        width, height, rgba = native.render_rgba(payload)
+        stride = width * 4
+        top_down = b"".join(bytes(rgba[row * stride:(row + 1) * stride]) for row in reversed(range(height)))
+        assert [round(value * 255) for value in image.pixels] == list(top_down), "preview differs from the render"
+        check_palette_operators(scene, collection)
     finally:
         voxelsplat.unregister()
     print("PASS sprite sheet operator and preview image")
+
+
+def check_palette_operators(scene, collection):
+    """Add Grey Roles lists uncoloured roles once, and a palette entry recolours the render."""
+    settings = scene.voxelsplat_settings
+    base = bpy.data.objects["Smoke Base"]
+    base["voxelsplat_role"] = "glow"
+    try:
+        bpy.ops.voxelsplat.render_preview()
+        grey = list(bpy.data.images["VoxelSplat Preview"].pixels)
+        assert bpy.ops.voxelsplat.palette_add_missing() == {"FINISHED"}
+        assert [entry.role for entry in settings.palette] == ["glow"]
+        assert bpy.ops.voxelsplat.palette_add_missing() == {"FINISHED"}
+        assert len(settings.palette) == 1
+        settings.palette[0].color = (1.0, 0.0, 0.0)
+        bpy.ops.voxelsplat.render_preview()
+        assert list(bpy.data.images["VoxelSplat Preview"].pixels) != grey
+        assert bpy.ops.voxelsplat.palette_remove() == {"FINISHED"}
+        assert len(settings.palette) == 0
+    finally:
+        del base["voxelsplat_role"]
+    print("PASS palette entries and Add Grey Roles")
 
 
 if __name__ == "__main__":

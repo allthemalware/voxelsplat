@@ -101,7 +101,8 @@ No mode promises watertight output without topology prerequisites. The validator
 ### M3 — Artist workflow
 
 - [ ] Live preview window: a native window that watches the exported scene contract, re-renders it with the CPU renderer, switches camera, palette and scale, and scrubs frames; a Blender toggle re-exports on edit.
-- [ ] Add role/palette UI, action/NLA selection, diagnostic reports, crop/padding controls, and 2D views.
+- [x] Add a palette sub-panel for role colours, with a button that lists the roles still rendering grey.
+- [ ] Add action/NLA selection, diagnostic reports, crop/padding controls, outline colour, and 2D views.
 - [x] Add normal, depth, part_id, emission (unshaded colour for `emissive`/`style` roles, black elsewhere) passes whose encoding is documented and fixture-tested.
 - [ ] Add an approximate Geometry Nodes/GPU preview, clearly labeled as preview-only until parity tests pass.
 - [ ] Add a second reference asset and user documentation/tutorial.
@@ -111,6 +112,20 @@ No mode promises watertight output without topology prerequisites. The validator
 - [ ] Add multi-angle/turntable export after fixed camera views are stable.
 - [x] Gorecraft speckle parity as an opt-in `look.speckle: "gorecraft"` mode, tested against vectors from the game's own implementation (full rig adapter still pending; the left-handed world conversion stays on the consumer side).
 - [ ] Consider skinned meshes only after defining how animated deformation maps to stable part-space voxel identities.
+
+## Known limits
+
+- Voxelization memory: each part fills a dense grid over its bounding box plus a
+  one-cell margin, at 5 bytes per cell (state and role). The cell limit
+  (`DEFAULT_MAX_CELLS`, 2^25) caps one part at about 160 MiB, but parts voxelize
+  in parallel, so peak memory can reach that times the worker count. Props stay
+  far below it; a large part at a small voxel size hits the cell limit instead.
+  If this matters: a sparse or bricked grid (for example 16^3 blocks allocated on
+  touch), roles kept only for shell cells, or a shared budget that limits how
+  many large parts voxelize at once.
+- Sprite sheets voxelize every part again for every frame, although part-local
+  geometry of a rigid part does not change. Caching voxelizations by mesh, grid
+  and topology mode would remove that work.
 
 ## Non-goals for the first release
 

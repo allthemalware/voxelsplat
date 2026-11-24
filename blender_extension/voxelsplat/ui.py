@@ -6,9 +6,10 @@ from pathlib import Path
 
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
-from bpy.types import Operator, Panel, PropertyGroup
+from bpy.types import Operator, Panel, PropertyGroup, UIList
 
-from .blender_scene import build_collection_contract, inspect_collection
+from .blender_scene import build_collection_contract, collection_roles, inspect_collection, settings_palette
+from .contract import unknown_roles
 from .native import load_native
 from .sprite import assemble_sprite_sheet, sidecar_json
 
@@ -35,6 +36,13 @@ def _validated_json(context):
     return native, payload, warnings
 
 
+class VoxelSplatPaletteEntry(PropertyGroup):
+    role: StringProperty(name="Role", description="Role name, as set in voxelsplat_role")
+    # COLOR_GAMMA stores display (sRGB) values, which map directly to the 8-bit output.
+    color: bpy.props.FloatVectorProperty(
+        name="Colour", subtype="COLOR_GAMMA", size=3, min=0.0, max=1.0, default=(0.5, 0.5, 0.5))
+
+
 class VoxelSplatSettings(PropertyGroup):
     collection: PointerProperty(name="Export Collection", type=bpy.types.Collection)
     grid_origin: bpy.props.FloatVectorProperty(name="Grid Origin", size=3, default=(0.0, 0.0, 0.0))
@@ -59,7 +67,11 @@ class VoxelSplatSettings(PropertyGroup):
         ("stable", "Stable",
          "Halves always round the same way, so moves by whole splats shift pixels exactly "
          "and rounding noise cannot flip splats; also removes the seam through the scene origin"),
-    ], default="nearest")
+    ], default="stable")
+    palette: CollectionProperty(
+        type=VoxelSplatPaletteEntry, name="Palette",
+        description="Role colours; these override the built-in colours")
+    palette_index: IntProperty(name="Palette Entry", default=0, min=0)
 
 
 class VOXELSPLAT_OT_validate(Operator):
@@ -72,7 +84,9 @@ class VOXELSPLAT_OT_validate(Operator):
         if collection is None:
             self.report({"ERROR"}, "Choose an export collection")
             return {"CANCELLED"}
-        _, errors, warnings = inspect_collection(collection, context.view_layer)
+        palette, errors = settings_palette(context.scene.voxelsplat_settings)
+        if not errors:
+            _, errors, warnings = inspect_collection(collection, context.view_layer, palette)
         if errors:
             for message in errors:
                 self.report({"ERROR"}, message)
@@ -117,13 +131,15 @@ class VOXELSPLAT_OT_render_preview(_RenderOperator, Operator):
                 image = bpy.data.images.new("VoxelSplat Preview", width=width, height=height, alpha=True)
             elif tuple(image.size) != (width, height):
                 image.scale(width, height)
+            # Non-Color bypasses the scene view transform (AgX by default), which would
+            # otherwise wash out the palette colours in the Image Editor. Setting it
+            # reloads a generated image and discards its pixels, so it must come first.
+            if image.colorspace_settings.name != "Non-Color":
+                image.colorspace_settings.name = "Non-Color"
             row_stride = width * 4
             bottom_up = b"".join(rgba[row * row_stride:(row + 1) * row_stride] for row in reversed(range(height)))
             pixels = array("f", (value / 255.0 for value in bottom_up))
             image.pixels.foreach_set(pixels)
-            # Non-Color bypasses the scene view transform (AgX by default), which would
-            # otherwise wash out the palette colours in the Image Editor.
-            image.colorspace_settings.name = "Non-Color"
             image.update()
             context.scene.voxelsplat_preview_image = image
             self.report_warnings(warnings)
@@ -302,6 +318,65 @@ class VOXELSPLAT_OT_export_sprite_sheet_run(Operator):
         return {"RUNNING_MODAL"}
 
 
+class VOXELSPLAT_UL_palette(UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_property, index=0):
+        row = layout.row(align=True)
+        row.prop(item, "role", text="", emboss=False)
+        row.prop(item, "color", text="")
+
+
+class VOXELSPLAT_OT_palette_add(Operator):
+    bl_idname = "voxelsplat.palette_add"
+    bl_label = "Add Palette Entry"
+    bl_description = "Add a role colour"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        settings = context.scene.voxelsplat_settings
+        settings.palette.add().role = "role"
+        settings.palette_index = len(settings.palette) - 1
+        return {"FINISHED"}
+
+
+class VOXELSPLAT_OT_palette_remove(Operator):
+    bl_idname = "voxelsplat.palette_remove"
+    bl_label = "Remove Palette Entry"
+    bl_description = "Remove the selected role colour"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        settings = context.scene.voxelsplat_settings
+        return 0 <= settings.palette_index < len(settings.palette)
+
+    def execute(self, context):
+        settings = context.scene.voxelsplat_settings
+        settings.palette.remove(settings.palette_index)
+        settings.palette_index = max(0, min(settings.palette_index, len(settings.palette) - 1))
+        return {"FINISHED"}
+
+
+class VOXELSPLAT_OT_palette_add_missing(Operator):
+    bl_idname = "voxelsplat.palette_add_missing"
+    bl_label = "Add Grey Roles"
+    bl_description = "Add an entry for every role in the collection that has no colour yet"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        settings = context.scene.voxelsplat_settings
+        if settings.collection is None:
+            self.report({"ERROR"}, "Choose an export collection")
+            return {"CANCELLED"}
+        known = {entry.role.strip() for entry in settings.palette}
+        missing = unknown_roles(collection_roles(settings.collection, context.view_layer), dict.fromkeys(known))
+        for role in missing:
+            settings.palette.add().role = role
+        if missing:
+            settings.palette_index = len(settings.palette) - 1
+        self.report({"INFO"}, f"Added {len(missing)} role(s)" if missing else "Every role has a colour")
+        return {"FINISHED"}
+
+
 class VOXELSPLAT_PT_panel(Panel):
     bl_label = "VoxelSplat"
     bl_idname = "VOXELSPLAT_PT_panel"
@@ -333,14 +408,40 @@ class VOXELSPLAT_PT_panel(Panel):
             layout.label(text="Open in an Image Editor to inspect; shown unmanaged.", icon="INFO")
 
 
+class VOXELSPLAT_PT_palette(Panel):
+    bl_label = "Palette"
+    bl_idname = "VOXELSPLAT_PT_palette"
+    bl_parent_id = "VOXELSPLAT_PT_panel"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "VoxelSplat"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        layout = self.layout
+        settings = context.scene.voxelsplat_settings
+        row = layout.row()
+        row.template_list("VOXELSPLAT_UL_palette", "", settings, "palette", settings, "palette_index", rows=3)
+        column = row.column(align=True)
+        column.operator("voxelsplat.palette_add", icon="ADD", text="")
+        column.operator("voxelsplat.palette_remove", icon="REMOVE", text="")
+        layout.operator("voxelsplat.palette_add_missing")
+
+
 CLASSES = (
+    VoxelSplatPaletteEntry,
     VoxelSplatSettings,
     VOXELSPLAT_OT_validate,
     VOXELSPLAT_OT_render_preview,
     VOXELSPLAT_OT_export_png,
     VOXELSPLAT_OT_export_sprite_sheet,
     VOXELSPLAT_OT_export_sprite_sheet_run,
+    VOXELSPLAT_UL_palette,
+    VOXELSPLAT_OT_palette_add,
+    VOXELSPLAT_OT_palette_remove,
+    VOXELSPLAT_OT_palette_add_missing,
     VOXELSPLAT_PT_panel,
+    VOXELSPLAT_PT_palette,
 )
 
 

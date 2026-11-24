@@ -42,10 +42,13 @@ blender --background --factory-startup --python-exit-code 1 --python blender_ext
 1. In the 3D Viewport's **VoxelSplat** sidebar tab, select an export collection.
    Meshes in nested collections are included; hidden or excluded meshes are not.
 2. Set voxel size, origin, seed, topology policy, camera, rotation, splat size,
-   outline, and snap. **Snap: Stable** is recommended for animation: halves always
+   outline, and snap. **Snap: Stable**, the default, suits animation: halves always
    round the same way, so parts moved by whole splats shift exactly, rotation noise
    cannot flip splats, and there is no seam through the scene origin. **Nearest**
-   is the original rule and the default.
+   is the original rounding rule.
+   The **Palette** sub-panel sets role colours: each entry maps a role name to a
+   colour and overrides the built-in colour of that role. **Add Grey Roles** adds
+   an entry for every role in the collection that has no colour yet.
 3. Run **Validate** to check stable IDs, finite geometry, scale diagnostics,
    contract data, and native validation.
 4. Use **Render Preview** to render the current frame to the `VoxelSplat Preview`
@@ -73,7 +76,8 @@ example AgX) does not wash out the palette; exported PNGs are unaffected.
   and optionally `voxelsplat_strike` (boolean). Roles with built-in colours are
   `bone`, `ash`, `rust`, `pitch`, `copper`, `frost`, `spark`, `blood`,
   `candle_amber`, `moss_green`, `water_blue`, `emissive`, and `style`. Any
-  other role renders grey, and **Validate** warns about it.
+  other role renders grey unless the **Palette** sub-panel gives it a colour, and
+  **Validate** warns about it.
 - If no object role is set, one unambiguous `voxelsplat_role` material property
   is used as the part role; otherwise it defaults to `ash`. Each triangle uses
   its material slot's `voxelsplat_role`, falling back to the part role when the

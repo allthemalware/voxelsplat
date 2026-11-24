@@ -7,7 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from voxelsplat.contract import BUILTIN_ROLES, build_contract, stable_id, triangle_role_fields, unknown_roles, validate_contract
+from voxelsplat.contract import (
+    BUILTIN_ROLES, build_contract, palette_from_entries, stable_id, triangle_role_fields, unknown_roles,
+    validate_contract,
+)
 from voxelsplat.sprite import assemble_sprite_sheet
 
 
@@ -35,6 +38,14 @@ class ContractTests(unittest.TestCase):
     def test_reports_roles_without_a_colour(self):
         self.assertEqual(unknown_roles(["ash", "custom", "emissive", "glow", "custom"]), ["custom", "glow"])
         self.assertEqual(unknown_roles(["custom"], {"custom": [1, 2, 3]}), [])
+
+    def test_builds_a_palette_from_panel_entries(self):
+        palette, errors = palette_from_entries([
+            ("glow", (1.0, 0.5, 0.0)), ("  ", (0.0, 0.0, 0.0)), (" ash ", (0.002, 0.998, 2.0)),
+        ])
+        self.assertEqual((palette, errors), ({"glow": [255, 128, 0], "ash": [1, 254, 255]}, []))
+        _, errors = palette_from_entries([("glow", (0, 0, 0)), ("glow", (1, 1, 1))])
+        self.assertEqual(errors, ["Palette lists role 'glow' more than once"])
 
     def test_omits_roles_when_all_triangles_use_part_role(self):
         self.assertEqual(triangle_role_fields("ash", [0, 1, 2], ["ash", None]), {})

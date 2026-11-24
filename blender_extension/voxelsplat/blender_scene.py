@@ -4,7 +4,7 @@ import math
 
 import bpy
 
-from .contract import build_contract, stable_id, triangle_role_fields, unknown_roles
+from .contract import build_contract, palette_from_entries, stable_id, triangle_role_fields, unknown_roles
 
 
 def collection_objects(collection):
@@ -48,8 +48,29 @@ def _object_role(obj):
     return "ash", None
 
 
-def inspect_collection(collection, view_layer=None):
-    """Return exportable objects, errors, and diagnostic warnings."""
+def settings_palette(settings):
+    """The render palette from the panel's palette entries: (palette, errors)."""
+    entries = getattr(settings, "palette", ())
+    return palette_from_entries((entry.role, tuple(entry.color)) for entry in entries)
+
+
+def object_roles(obj):
+    """Every role an object's triangles can use: its part role and its slots' roles."""
+    role_result = _object_role(obj)
+    role = role_result[0] if isinstance(role_result, tuple) else role_result
+    return [role, *filter(None, (_material_role(slot.material) for slot in obj.material_slots))]
+
+
+def collection_roles(collection, view_layer=None):
+    """Sorted roles used by the exportable objects of a collection."""
+    view_layer = view_layer or bpy.context.view_layer
+    objects = [obj for obj in collection_objects(collection) if _visible_in_view_layer(obj, view_layer)]
+    return sorted({role for obj in objects for role in object_roles(obj)})
+
+
+def inspect_collection(collection, view_layer=None, palette=None):
+    """Return exportable objects, errors, and diagnostic warnings. ``palette`` maps
+    roles to colours; roles in neither it nor the built-in palette are reported."""
     view_layer = view_layer or bpy.context.view_layer
     objects = [obj for obj in collection_objects(collection) if _visible_in_view_layer(obj, view_layer)]
     errors, warnings = [], []
@@ -72,9 +93,9 @@ def inspect_collection(collection, view_layer=None):
         role, warning = role_result if isinstance(role_result, tuple) else (role_result, None)
         if warning:
             warnings.append(f"{obj.name}: {warning}")
-        slot_roles = [_material_role(slot.material) for slot in obj.material_slots]
-        for unknown in unknown_roles([role, *filter(None, slot_roles)]):
-            warnings.append(f"{obj.name}: role '{unknown}' has no built-in colour and renders grey")
+        for unknown in unknown_roles(object_roles(obj), palette):
+            warnings.append(
+                f"{obj.name}: role '{unknown}' has no built-in colour or palette entry and renders grey")
         if obj.parent and obj.parent.type == "MESH" and obj.parent not in objects:
             warnings.append(f"{obj.name}: parent {obj.parent.name} is not exported; exporting as a root")
     return objects, errors, warnings
@@ -88,7 +109,10 @@ def build_collection_contract(collection, settings, scene=None, view_layer=None)
     """Sample the evaluated scene and return (contract, errors, warnings)."""
     scene = scene or bpy.context.scene
     view_layer = view_layer or bpy.context.view_layer
-    objects, errors, warnings = inspect_collection(collection, view_layer)
+    palette, errors = settings_palette(settings)
+    if errors:
+        return None, errors, []
+    objects, errors, warnings = inspect_collection(collection, view_layer, palette)
     if errors:
         return None, errors, warnings
     exported = set(objects)
@@ -135,6 +159,8 @@ def build_collection_contract(collection, settings, scene=None, view_layer=None)
         "outline": [16, 14, 20] if settings.outline else None,
         "snap": settings.snap,
     }
+    if palette:
+        render["palette"] = palette
     if errors:
         return None, errors, warnings
     try:

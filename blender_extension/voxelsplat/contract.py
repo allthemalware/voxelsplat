@@ -17,6 +17,27 @@ def unknown_roles(roles, palette=None):
     """Roles that have neither a built-in colour nor a palette override, sorted."""
     palette = palette or {}
     return sorted({role for role in roles if role not in BUILTIN_ROLES and role not in palette})
+
+
+def palette_from_entries(entries):
+    """Build a render palette from ``(role, (r, g, b))`` pairs with components in 0..1.
+
+    Returns ``(palette, errors)``. Blank roles are skipped; a role listed twice is an error.
+    """
+    palette, errors = {}, []
+    for role, color in entries:
+        role = str(role).strip()
+        if not role:
+            continue
+        if role in palette:
+            errors.append(f"Palette lists role '{role}' more than once")
+            continue
+        palette[role] = [
+            min(255, max(0, math.floor(float(c) * 255.0 + 0.5))) if math.isfinite(float(c)) else 0
+            for c in color
+        ]
+    return palette, errors
+
 _ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
