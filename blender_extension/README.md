@@ -64,8 +64,8 @@ and cells are just large enough to hold every frame. The original Blender frame
 is restored after sprite export.
 
 Sprite sheet export shows a progress bar and status-bar text, and Esc cancels
-it. The preview image is stored as Non-Color so Blender's view transform (for
-example AgX) does not wash out the palette; exported PNGs are unaffected.
+it. The Image Editor shows the preview in the same colours as the exported PNGs,
+whatever the scene's view transform (for example AgX).
 
 ## Conventions and limitations
 

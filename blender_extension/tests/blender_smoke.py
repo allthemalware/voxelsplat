@@ -170,7 +170,11 @@ def check_operator(collection):
         assert scene.frame_current == 2, "frame must be restored"
         assert bpy.ops.voxelsplat.render_preview() == {"FINISHED"}
         image = bpy.data.images["VoxelSplat Preview"]
-        assert image.colorspace_settings.name == "Non-Color"
+        assert image.colorspace_settings.name == "sRGB", "any other colour space changes the colours on screen"
+        # A preview saved by an early build is Non-Color; rendering again corrects it.
+        image.colorspace_settings.name = "Non-Color"
+        assert bpy.ops.voxelsplat.render_preview() == {"FINISHED"}
+        assert image.colorspace_settings.name == "sRGB"
         assert any(image.pixels[i + 3] == 1.0 for i in range(0, len(image.pixels), 4))
         # The preview holds the rendered colours, not a blank image.
         native, payload, _ = voxelsplat.ui._validated_json(bpy.context)

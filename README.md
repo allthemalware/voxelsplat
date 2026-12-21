@@ -24,7 +24,7 @@ The voxelsplat frames are sprite sheets straight from the Blender extension, sho
 
 ![The Fox in Blender's 3D Viewport beside the VoxelSplat panel](docs/images/blender_panel.png)
 
-To make these pictures yourself, install the extension and ImageMagick 7, download [Fox.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox/glTF-Binary) and run:
+To make these pictures yourself, install the extension in Blender 4.4 or newer and ImageMagick 7, download [Fox.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox/glTF-Binary) and run:
 
 ```sh
 blender --background --python-exit-code 1 --python examples/fox_demo.py -- Fox.glb out/

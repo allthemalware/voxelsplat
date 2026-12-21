@@ -2,8 +2,8 @@
 
 The Fox is a standard glTF test model, so its shape, colours and motion are known.
 Both renders use the same mesh, pose, camera and scale; only the renderer differs.
-This makes the pictures in the readme. It needs the extension to be installed and
-ImageMagick 7 on the PATH. Get Fox.glb from
+This makes the pictures in the readme. It needs Blender 4.4 or newer with the extension
+installed, and ImageMagick 7 on the PATH. Get Fox.glb from
 https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox and run:
 
     blender --background --python-exit-code 1 --python examples/fox_demo.py -- Fox.glb out/

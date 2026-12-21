@@ -131,11 +131,12 @@ class VOXELSPLAT_OT_render_preview(_RenderOperator, Operator):
                 image = bpy.data.images.new("VoxelSplat Preview", width=width, height=height, alpha=True)
             elif tuple(image.size) != (width, height):
                 image.scale(width, height)
-            # Non-Color bypasses the scene view transform (AgX by default), which would
-            # otherwise wash out the palette colours in the Image Editor. Setting it
-            # reloads a generated image and discards its pixels, so it must come first.
-            if image.colorspace_settings.name != "Non-Color":
-                image.colorspace_settings.name = "Non-Color"
+            # The pixels are sRGB, which new images are by default and the Image Editor
+            # shows unchanged. Previews saved by early builds are Non-Color, which looks
+            # washed out. Changing it reloads a generated image and discards its pixels,
+            # so it must come first.
+            if image.colorspace_settings.name == "Non-Color":
+                image.colorspace_settings.name = "sRGB"
             row_stride = width * 4
             bottom_up = b"".join(rgba[row * row_stride:(row + 1) * row_stride] for row in reversed(range(height)))
             pixels = array("f", (value / 255.0 for value in bottom_up))
@@ -405,7 +406,7 @@ class VOXELSPLAT_PT_panel(Panel):
         image = getattr(context.scene, "voxelsplat_preview_image", None)
         if image:
             layout.template_ID(context.scene, "voxelsplat_preview_image", open="image.open")
-            layout.label(text="Open in an Image Editor to inspect; shown unmanaged.", icon="INFO")
+            layout.label(text="Open in an Image Editor to inspect.", icon="INFO")
 
 
 class VOXELSPLAT_PT_palette(Panel):
