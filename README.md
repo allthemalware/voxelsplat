@@ -8,6 +8,32 @@ Model small animated props in Blender and see them as **splat voxels**: solid ma
   <img src="docs/images/trap_side.png" alt="The same trap from the side" width="160">
 </p>
 
+## See it in action
+
+This is the Khronos [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox), a standard 3D test model, drawn by Blender's own renderer and by voxelsplat. Both sides use the same mesh, pose, camera and scale, so the renderer is the only difference.
+
+![The Fox walking, rendered by Blender on the left and by voxelsplat on the right](docs/images/fox_walk.gif)
+
+![The Fox running, rendered by Blender on the left and by voxelsplat on the right](docs/images/fox_run.gif)
+
+The same pose from all four sides, Blender above and voxelsplat below:
+
+![Four isometric views of the Fox in each renderer](docs/images/fox_views.png)
+
+The voxelsplat frames are sprite sheets straight from the Blender extension, shown at twice their size. The Fox is 8 tiles long with a voxel size of 1/16, and its four texture colours are set as roles in the **Palette** panel; everything else is at its default. It is one skinned mesh, so its speckle shifts a little as the body bends; on rigid parts it stays put.
+
+![The Fox in Blender's 3D Viewport beside the VoxelSplat panel](docs/images/blender_panel.png)
+
+To make these pictures yourself, install the extension and ImageMagick 7, download [Fox.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox/glTF-Binary) and run:
+
+```sh
+blender --background --python-exit-code 1 --python examples/fox_demo.py -- Fox.glb out/
+```
+
+<sub>Fox model by PixelMannen ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)); rigging and animation by tomkranis, and glTF conversion by AsoboStudio and scurest (both [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It was resized, turned and re-rendered for these pictures, which are also under CC BY 4.0.</sub>
+
+## What it is
+
 The goal is a tool anyone can use to make art in this style, not only for one game. What exists today:
 
 - A **Blender extension** (4.2 or newer): model and animate rigid parts with a few naming conventions, then preview the current frame or export a PNG or sprite sheet.
