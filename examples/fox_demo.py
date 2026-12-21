@@ -176,7 +176,7 @@ def loop(rig, fox, action, turns, out):
         magick(*titled(reference, "Blender"), *titled(splat, "voxelsplat"), "+append", "+repage", frame)
         # GIF delays are whole hundredths of a second; 4, 4, 4, 4, 4, 5 averages 24 fps.
         timed += ["-delay", 5 if n % 6 == 5 else 4, frame]
-    magick("-loop", 0, *timed, "+dither", "-colors", 128, "-layers", "optimize", out / f"fox_{action.lower()}.gif")
+    magick("-loop", 0, *timed, "+dither", "-colors", 128, "-layers", "optimize", out / f"fox_{action.lower()}_compared.gif")
 
 
 def views(rig, fox, out):

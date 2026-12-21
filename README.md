@@ -12,9 +12,9 @@ Model small animated props in Blender and see them as **splat voxels**: solid ma
 
 This is the Khronos [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox), a standard 3D test model, drawn by Blender's own renderer and by voxelsplat. Both sides use the same mesh, pose, camera and scale, so the renderer is the only difference.
 
-![The Fox walking, rendered by Blender on the left and by voxelsplat on the right](docs/images/fox_walk.gif)
+![The Fox walking, rendered by Blender on the left and by voxelsplat on the right](docs/images/fox_walk_compared.gif)
 
-![The Fox running, rendered by Blender on the left and by voxelsplat on the right](docs/images/fox_run.gif)
+![The Fox running, rendered by Blender on the left and by voxelsplat on the right](docs/images/fox_run_compared.gif)
 
 The same pose from all four sides, Blender above and voxelsplat below:
 
