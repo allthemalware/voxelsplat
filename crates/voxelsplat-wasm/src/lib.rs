@@ -45,7 +45,8 @@ use voxelsplat_core::{
     batch::pack_sheet,
     png_io,
     render::{
-        DepthRange, Frame, Image, check_size, depth_range, render_frame, render_passes_with_depth,
+        DepthRange, Frame, Image, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, check_size, depth_range,
+        render_frame, render_passes_with_depth,
     },
     scene::{VoxelScene, build_voxel_scene_using},
     voxelize::{Voxelization, voxelize},
@@ -498,12 +499,15 @@ pub fn png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     out.finish()
 }
 
-/// Versions as JSON: the crate and the scene format it writes.
+/// Versions and limits as JSON: the crate, the scene format it writes, the most cells
+/// one part may span and the largest image it draws or packs.
 pub fn info() -> Result<Vec<u8>, String> {
     let text = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "format_version": FORMAT_VERSION,
         "max_cells": MAX_CELLS,
+        "max_image_side": MAX_IMAGE_SIDE,
+        "max_image_pixels": MAX_IMAGE_PIXELS,
     })
     .to_string();
     let mut out = Writer::new(text.len());
@@ -976,5 +980,8 @@ mod tests {
         let out = info().unwrap();
         let value: serde_json::Value = serde_json::from_slice(&out[4..]).unwrap();
         assert_eq!(value["format_version"], FORMAT_VERSION);
+        assert_eq!(value["max_cells"], MAX_CELLS);
+        assert_eq!(value["max_image_side"], MAX_IMAGE_SIDE);
+        assert_eq!(value["max_image_pixels"], MAX_IMAGE_PIXELS);
     }
 }

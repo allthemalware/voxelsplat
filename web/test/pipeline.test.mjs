@@ -8,7 +8,8 @@ import { Engine } from "../src/engine.js";
 import { LocalPool } from "../src/pool.js";
 import { colourRole, Project } from "../src/project.js";
 import { rotationAndScale, stableId } from "../src/sampler.js";
-import { partRoles, renderSettings, short } from "../src/scene.js";
+import { ANGLE_SETS, ANGLES, partRoles, renderSettings, short } from "../src/scene.js";
+import { sidecar } from "../src/sheet.js";
 import { parseGlb, wasmBytes } from "./helpers.mjs";
 import { rigidModel, skinnedModel } from "./models.mjs";
 
@@ -136,6 +137,40 @@ test("rendering is repeatable and matches the written scene files", async () => 
     assert.equal(sheet.height, sheet.cellHeight * 2);
     assert.deepEqual([...sheets[0].png.subarray(1, 4)], [0x50, 0x4e, 0x47]);
   }
+});
+
+test("a sheet shows any mix of angles, a row each", async () => {
+  const pool = await LocalPool.start({ wasm: wasmBytes(), size: 2 });
+  const p = await project(rigidModel());
+  const prepared = p.prepare({ size: 2 });
+  const ids = ["iso_front_right", ...ANGLE_SETS.sides];
+  const angles = ids.map((id) => ANGLES.find((a) => a.id === id));
+  const views = angles.map((a) => renderSettings(LOOK, palette(p), a.turns, a.kind));
+  const clip = p.clips[0];
+  const times = [0, clip.duration / 2];
+  const result = await p.render(pool, prepared, { clip, times, views });
+  assert.equal(result.cells.length, times.length * ids.length);
+  // The front camera turned once shows the right side just as the side camera does:
+  // the lights stay with the camera, and only the iso camera shades by face.
+  const side = await p.render(pool, prepared, { clip, times, views: [renderSettings(LOOK, palette(p), 0, "side")] });
+  const right = ids.indexOf("right");
+  assert.deepEqual(result.cells.slice(right * times.length, (right + 1) * times.length), side.cells);
+  // Every angle draws something of its own.
+  const images = result.cells.filter((_, i) => i % times.length === 0).map((cell) => Buffer.from(cell.images[0]).toString("base64"));
+  assert.equal(new Set(images).size, ids.length);
+
+  const [colour] = await p.pack(pool, result.cells, { columns: times.length });
+  assert.equal(colour.sheet.height, colour.sheet.cellHeight * ids.length);
+  const data = sidecar({
+    base: "test_still", model: "test", sheet: colour.sheet, scale: 1, fps: 2, times, loop: true, views, names: ids,
+    grid: {}, size: prepared.fit.size, passes: [], version: "test",
+  });
+  assert.deepEqual(data.rows.slice(0, 3), [
+    { row: 0, name: "iso_front_right", camera: "iso", rotation_steps: 0 },
+    { row: 1, name: "front", camera: "front", rotation_steps: 0 },
+    { row: 2, name: "right", camera: "front", rotation_steps: 1 },
+  ]);
+  assert.deepEqual(data.rows.at(-1), { row: 5, name: "top", camera: "top", rotation_steps: 0 });
 });
 
 test("a cancelled render stops and frees what it built", async () => {

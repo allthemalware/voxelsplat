@@ -15,9 +15,10 @@ export function baseName(model, clip) {
 
 /**
  * The sidecar of a sheet. `sheet` is the colour sheet's layout from the packer, `views`
- * the camera of each row, `times` the frame times in seconds.
+ * the camera of each row, `names` the name of each row's angle, if any, and `times`
+ * the frame times in seconds.
  */
-export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, views, grid, size, passes, version }) {
+export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, views, names, grid, size, passes, version }) {
   const frameCount = times.length;
   const s = scale;
   const offsets = sheet.frames.map((f, i) => {
@@ -38,7 +39,12 @@ export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, vie
     loop,
     times: times.map((t) => Math.round(t * 1e6) / 1e6),
     columns: sheet.columns,
-    rows: views.map((view, row) => ({ row, camera: view.camera.kind, rotation_steps: view.camera.rotation_steps })),
+    rows: views.map((view, row) => ({
+      row,
+      ...(names?.[row] ? { name: names[row] } : {}),
+      camera: view.camera.kind,
+      rotation_steps: view.camera.rotation_steps,
+    })),
     image_size: [sheet.width * s, sheet.height * s],
     scale,
     size_tiles: size.map((v) => Math.round(v * 1000) / 1000),

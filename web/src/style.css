@@ -211,6 +211,16 @@ label.check { flex-direction: row; align-items: center; gap: 7px; cursor: pointe
 .range > span { display: flex; justify-content: space-between; align-items: baseline; }
 .range b { color: var(--ui-bright); font-weight: 600; }
 .hint { margin: 0; color: var(--ui-dim); font-size: 11px; line-height: 1.45; }
+.hint:empty { display: none; }
+.hint.warning { color: var(--warning); }
+.hint button.inline { padding: 1px 7px; font-size: 11px; vertical-align: baseline; }
+.angles { display: flex; flex-direction: column; gap: 7px; }
+.angles-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.presets { display: flex; gap: 5px; flex-wrap: wrap; }
+.presets button { padding: 2px 8px; font-size: 11px; }
+.angle-group { display: flex; flex-direction: column; gap: 5px; }
+.group-name { color: var(--ui-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; }
+.angle-group .checks { gap: 6px 14px; }
 
 select, input[type="number"], input[type="text"] {
   width: 100%;

@@ -114,6 +114,7 @@
       <div class="row">
         <label>Voxels per tile <select id="voxels">
           <option>8</option><option>12</option><option selected>16</option><option>24</option><option>32</option>
+          <option>48</option><option>64</option><option>96</option><option>128</option>
         </select></label>
         <label>Speckle seed <input type="number" id="seed" min="0" max="4294967295" step="1" value="0"></label>
       </div>
@@ -122,38 +123,38 @@
         <option value="surface">Surface only</option>
         <option value="solid_required">Solid required (reject open meshes)</option>
       </select></label>
+      <p class="hint" id="grid-info"></p>
     </fieldset>
 
     <fieldset id="colours" disabled>
       <legend>Colours</legend>
       <label class="range"><span>Colours <b><output id="colour-count-out">8</output></b></span>
-        <input type="range" id="colour-count" min="1" max="24" value="8"></label>
+        <input type="range" id="colour-count" min="1" max="32" value="8"></label>
       <ol class="swatches" id="swatches"></ol>
       <p class="hint">The model's colours, grouped. Edit a colour or give it a role: glows are drawn in the emission pass.</p>
     </fieldset>
 
     <fieldset id="look" disabled>
       <legend>Look</legend>
-      <div class="row">
-        <label>Camera <select id="camera">
-          <option value="iso">Isometric</option>
-          <option value="side">Side</option>
-          <option value="front">Front</option>
-          <option value="top">Top</option>
-        </select></label>
-        <label>Views <select id="views">
-          <option value="0" selected>Facing</option>
-          <option value="1">Turned 90°</option>
-          <option value="2">Turned 180°</option>
-          <option value="3">Turned 270°</option>
-          <option value="all">All four (a row each)</option>
-        </select></label>
+      <div class="angles" role="group" aria-labelledby="angles-title">
+        <div class="angles-head">
+          <span id="angles-title">Angles</span>
+          <span class="presets">
+            <button type="button" data-angles="iso" title="The four isometric corners">Isometric set</button>
+            <button type="button" data-angles="sides" title="Front, right, back, left and top">Cube sides</button>
+            <button type="button" data-angles="all">All</button>
+          </span>
+        </div>
+        <div class="angle-group"><span class="group-name">Isometric</span><div class="checks" id="angles-iso"></div></div>
+        <div class="angle-group"><span class="group-name">Flat</span><div class="checks" id="angles-flat"></div></div>
+        <p class="hint" id="angle-info"></p>
       </div>
       <div class="row">
         <label>Tile px <input type="number" id="tile-px" min="1" max="4096" step="1" value="32"></label>
         <label>Splat px <input type="number" id="splat-px" min="1" max="64" step="1" value="2"></label>
         <label>Padding px <input type="number" id="padding" min="0" max="64" step="1" value="2"></label>
       </div>
+      <p class="hint" id="pixel-info"><span id="pixel-text"></span> <button type="button" class="inline" id="match-tile" hidden></button></p>
       <div class="row">
         <label class="check"><input type="checkbox" id="outline" checked> Outline</label>
         <label class="colour">Colour <input type="color" id="outline-colour" value="#100e14"></label>
@@ -196,6 +197,7 @@
           <option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option>
         </select></label>
       </div>
+      <p class="hint" id="sheet-estimate"></p>
     </fieldset>
 
     <div class="actions">

@@ -6,7 +6,7 @@ import { ACCEPT, loadModel, readPixels } from "./model.js";
 import { LocalPool, Pool } from "./pool.js";
 import { AbortError, colourRole, Project } from "./project.js";
 import { FACINGS } from "./sampler.js";
-import { ASCII_RAMPS, LIGHTINGS, renderSettings } from "./scene.js";
+import { ANGLE_SETS, ANGLES, ASCII_RAMPS, LIGHTINGS, renderSettings } from "./scene.js";
 import { baseName, cliNote, PASS_SUFFIX, scenePath, sidecar, sidecarText } from "./sheet.js";
 import { Viewer } from "./viewer.js";
 import { zip } from "./zip.js";
@@ -15,7 +15,6 @@ const $ = (id) => document.getElementById(id);
 const WASM_URL = new URL("../voxelsplat.wasm", import.meta.url);
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 const DECODER_PATH = new URL("../vendor/three/examples/jsm/libs/draco/", import.meta.url).href;
-const VIEW_NAMES = ["Facing", "Turned 90°", "Turned 180°", "Turned 270°"];
 const ROLE_CHOICES = [["", "Own colour"], ["emissive", "Glows"], ["style", "Style halo"]];
 
 const app = {
@@ -28,6 +27,7 @@ const app = {
   task: null,
   timer: 0,
   playing: false,
+  voxels: 16,
   urls: [],
 };
 
@@ -100,11 +100,10 @@ function readSettings() {
     voxels: int("voxels", 1, 256, 16),
     seed: int("seed", 0, 4294967295, 0),
     topology: $("topology").value,
-    colourCount: int("colour-count", 1, 24, 8),
+    colourCount: int("colour-count", 1, 32, 8),
     names: swatches.map((li, i) => li.querySelector("select").value || colourRole(i)),
     colours: swatches.map((li) => fromHex(li.querySelector("input").value)),
-    camera: $("camera").value,
-    views: $("views").value,
+    angles: checkedAngles(),
     tilePx: int("tile-px", 1, 4096, 32),
     splatPx: int("splat-px", 1, 64, 2),
     paddingPx: int("padding", 0, 64, 2),
@@ -125,6 +124,14 @@ function readSettings() {
   };
 }
 
+/** The ids of the ticked angles, in the order of ANGLES; the first if none is. */
+function checkedAngles() {
+  const ids = ANGLES.filter((a) => $(`angle-${a.id}`)?.checked).map((a) => a.id);
+  return ids.length ? ids : [ANGLES[0].id];
+}
+
+const angleOf = (id) => ANGLES.find((a) => a.id === id) ?? ANGLES[0];
+
 function clipOf(s) {
   return s.clip === "" ? null : app.project.clips[Number(s.clip)] ?? null;
 }
@@ -138,8 +145,10 @@ function viewsOf(s) {
   s.names.forEach((name, i) => {
     if (!(name in palette)) palette[name] = s.colours[i];
   });
-  const rows = s.views === "all" ? [0, 1, 2, 3] : [Number(s.views)];
-  return rows.map((turns) => renderSettings(s, palette, turns));
+  return s.angles.map((id) => {
+    const angle = angleOf(id);
+    return renderSettings(s, palette, angle.turns, angle.kind);
+  });
 }
 
 async function ensurePrepared(s) {
@@ -162,6 +171,66 @@ async function ensurePrepared(s) {
   // Meshes of the previous shape are no longer needed.
   await app.pool.reset();
   return app.prepared;
+}
+
+// ----------------------------------------------------------------------------- hints
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const millions = (n) => `${(n / 1e6).toFixed(1)} million`;
+const pixelText = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/\.?0+$/, ""));
+
+/** How many pixels a voxel and a splat cover, and a way to match them. */
+function showPixelInfo(s) {
+  const voxel = s.tilePx / s.voxels;
+  const matched = s.voxels * s.splatPx;
+  let text = `Each voxel is ${pixelText(voxel)} px across, each splat ${s.splatPx} px.`;
+  if (voxel < s.splatPx) text += " Splats overlap, so fine detail merges.";
+  else if (voxel > s.splatPx) text += " Splats may leave gaps.";
+  $("pixel-text").textContent = text;
+  const button = $("match-tile");
+  button.hidden = voxel === s.splatPx || matched > 4096;
+  button.textContent = `Use ${matched} tile px`;
+}
+
+/** The voxel grid the model spans at rest, against the most one part may span. */
+function showGridInfo(s, prepared) {
+  // The voxelizer adds a few cells of margin around each part.
+  const axes = prepared.fit.size.map((v) => Math.ceil(v * s.voxels) + 3);
+  const cells = axes.reduce((a, b) => a * b, 1);
+  const limit = app.pool.info.max_cells;
+  const over = Boolean(limit) && cells > limit;
+  $("grid-info").textContent = `The model spans about ${axes.join(" × ")} voxels.` +
+    (over ? ` That is ${millions(cells)} cells, and one part may span at most ${millions(limit)} here: ` +
+      "if a large part fails, lower Voxels per tile or Size." : "");
+  $("grid-info").classList.toggle("warning", over);
+}
+
+/**
+ * The sheet's size from one previewed frame at every angle, against the largest image
+ * the renderer makes. Like the renderer's packing, cells line up on the scene origin.
+ */
+function showSheetEstimate(s, cells, frames) {
+  const rows = s.angles.length;
+  const span = (axis, size) => Math.max(...cells.map((c) => c.origin[axis])) +
+    Math.max(...cells.map((c) => size(c) - c.origin[axis]));
+  const [w, h] = [span(0, (c) => c.width) * frames, span(1, (c) => c.height) * rows];
+  const [sw, sh] = [w * s.scale, h * s.scale];
+  const { max_image_side: side, max_image_pixels: pixels } = app.pool.info;
+  const over = Boolean(side) && (Math.max(sw, sh) > side || sw * sh > pixels);
+  $("sheet-estimate").textContent = `The sheet will be about ${w} × ${h} px` +
+    (s.scale > 1 ? `, ${sw} × ${sh} px at scale ${s.scale}` : "") +
+    ` (${plural(frames, "frame")} × ${plural(rows, "row")}).` +
+    (over ? ` That is over the limit of ${side} px a side or ${millions(pixels)} pixels: ` +
+      "lower Tile px, Splat px, Padding or Scale, the fps, or the number of angles." : "");
+  $("sheet-estimate").classList.toggle("warning", over);
+}
+
+/** Keeps Tile px matched to the voxels when it was: one splat per voxel. */
+function followVoxels() {
+  const voxels = int("voxels", 1, 256, 16);
+  const splat = int("splat-px", 1, 64, 2);
+  if (int("tile-px", 1, 4096, 32) === app.voxels * splat && voxels * splat <= 4096) $("tile-px").value = String(voxels * splat);
+  app.voxels = voxels;
 }
 
 // --------------------------------------------------------------------------- preview
@@ -195,7 +264,7 @@ function showCell(cell) {
 function showSheetFrame() {
   const { colour, canvas, times } = app.sheet;
   const frame = Math.min(int("frame", 0, times.length - 1, 0), times.length - 1);
-  const row = Math.min(int("row", 0, 3, 0), app.sheet.views.length - 1);
+  const row = Math.min(int("row", 0, ANGLES.length - 1, 0), app.sheet.views.length - 1);
   app.shown = {
     source: canvas,
     sx: frame * colour.sheet.cellWidth,
@@ -207,7 +276,8 @@ function showSheetFrame() {
   paint();
   // Keep the 3D view on the same pose.
   app.project.rig.pose(app.sheet.clip, times[frame], { inPlace: app.sheet.s.inPlace });
-  app.viewer.show(app.project.rig.root, app.sheet.prepared.fit, app.sheet.views[row].camera.rotation_steps);
+  const { kind, rotation_steps: turns } = app.sheet.views[row].camera;
+  app.viewer.show(app.project.rig.root, app.sheet.prepared.fit, turns, kind);
 }
 
 function sheetCurrent(s) {
@@ -221,12 +291,19 @@ function updateScrub(s) {
   frame.disabled = times.length < 2;
   if (Number(frame.value) > times.length - 1) frame.value = "0";
   $("frame-out").value = `${Number(frame.value) + 1} / ${times.length}`;
-  const rows = s.views === "all" ? 4 : 1;
   const row = $("row");
-  if (row.options.length !== rows) {
-    row.replaceChildren(...Array.from({ length: rows }, (_, i) => new Option(rows === 1 ? VIEW_NAMES[Number(s.views)] : VIEW_NAMES[i], String(i))));
+  const names = s.angles.map((id) => angleOf(id).name);
+  if (row.dataset.angles !== s.angles.join()) {
+    // Stay on the same angle when others are ticked or unticked.
+    const shown = row.dataset.angles?.split(",")[Number(row.value)];
+    row.replaceChildren(...names.map((name, i) => new Option(name, String(i))));
+    row.value = String(Math.max(0, s.angles.indexOf(shown)));
+    row.dataset.angles = s.angles.join();
   }
-  row.disabled = rows < 2;
+  row.disabled = names.length < 2;
+  const flat = s.angles.some((id) => angleOf(id).kind !== "iso");
+  $("angle-info").textContent = `${names.length} angle${names.length === 1 ? "" : "s"}, a sheet row each.` +
+    (flat && s.lighting === "faces" ? " Face shading only shades the isometric angles: pick a light to shade the flat ones." : "");
   const clip = clipOf(s);
   const fps = timesOf(s).fps;
   const capped = clip && Math.round(clip.duration * s.fps) > times.length + (s.loop ? 0 : -1) ? " (the most a sheet holds)" : "";
@@ -257,13 +334,18 @@ async function preview() {
   setStatus("previewing");
   await exclusive(async (signal) => {
     const prepared = await ensurePrepared(s);
-    const view = viewsOf(s)[row];
+    showGridInfo(s, prepared);
+    // Every angle, so the estimate sees the widest and tallest of them; the voxels are
+    // built once for all.
+    const views = viewsOf(s);
+    const view = views[row];
     const { cells } = await app.project.render(app.pool, prepared, {
-      clip: clipOf(s), times: [times[frame]], inPlace: s.inPlace, views: [view], signal,
+      clip: clipOf(s), times: [times[frame]], inPlace: s.inPlace, views, signal,
     });
-    showCell(cells[0]);
+    showCell(cells[row]);
+    showSheetEstimate(s, cells, times.length);
     $("preview-note").textContent = "one frame · render the sheet to play it";
-    app.viewer.show(app.project.rig.root, prepared.fit, view.camera.rotation_steps);
+    app.viewer.show(app.project.rig.root, prepared.fit, view.camera.rotation_steps, view.camera.kind);
     setStatus("ready");
   });
 }
@@ -384,6 +466,7 @@ function showResults() {
     times,
     loop: Boolean(clip) && s.loop,
     views,
+    names: s.angles,
     grid: { origin: [0, 0, 0], voxel_size: 1 / s.voxels, seed: s.seed, topology_mode: s.topology },
     size: prepared.fit.size,
     passes,
@@ -439,14 +522,22 @@ function showResults() {
 
 // ------------------------------------------------------------------------------ model
 
+// What to change on this page when the renderer refuses a size.
+const ADVICE = [
+  [/exceeding the limit/, "Here: lower Voxels per tile or Size in tiles."],
+  [/over the limit of \d+ per side/, "Here: lower Tile px, Splat px, Padding or Scale, or render fewer frames per second or fewer angles."],
+];
+
 function fail(error) {
   console.error(error);
-  message(error?.message ?? String(error), "error");
+  const text = error?.message ?? String(error);
+  const advice = ADVICE.find(([pattern]) => pattern.test(text))?.[1];
+  message(advice ? `${text}. ${advice}` : text, "error");
   setStatus("error");
 }
 
 function buildSwatches() {
-  const count = int("colour-count", 1, 24, 8);
+  const count = int("colour-count", 1, 32, 8);
   const { palette } = app.project.palette(count);
   $("colour-count-out").value = palette.length < count ? `${count} (the model has ${palette.length})` : String(count);
   $("swatches").replaceChildren(...palette.map((entry, i) => {
@@ -514,6 +605,20 @@ function fillSelects() {
   $("lighting").replaceChildren(...Object.entries(LIGHTINGS).map(([value, l]) => new Option(l.label, value)));
   $("ascii-ramp").replaceChildren(...Object.entries(ASCII_RAMPS).map(([value, [label]]) => new Option(label, value)));
   $("files").accept = ACCEPT;
+  for (const group of ["iso", "flat"]) {
+    $(`angles-${group}`).replaceChildren(...ANGLES.filter((a) => a.group === group).map((angle) => {
+      const label = document.createElement("label");
+      label.className = "check";
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.id = `angle-${angle.id}`;
+      box.name = "angle";
+      box.value = angle.id;
+      box.checked = angle === ANGLES[0];
+      label.append(box, ` ${angle.label}`);
+      return label;
+    }));
+  }
 }
 
 function wire() {
@@ -547,11 +652,30 @@ function wire() {
     showPanel(false);
     renderSheet();
   });
-  form.addEventListener("input", (event) => {
-    if (event.target.id === "files") return;
-    if (event.target.id === "colour-count") buildSwatches();
+  const changed = () => {
     $("ascii-options").hidden = !on("ascii");
+    showPixelInfo(readSettings());
     if (app.project) schedulePreview();
+  };
+  form.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target.id === "files") return;
+    if (target.id === "colour-count") buildSwatches();
+    if (target.id === "voxels") followVoxels();
+    // A sheet needs at least one angle.
+    if (target.name === "angle" && !form.querySelector('input[name="angle"]:checked')) target.checked = true;
+    changed();
+  });
+  for (const button of form.querySelectorAll("[data-angles]")) {
+    button.addEventListener("click", () => {
+      const set = ANGLE_SETS[button.dataset.angles];
+      for (const angle of ANGLES) $(`angle-${angle.id}`).checked = set.includes(angle.id);
+      changed();
+    });
+  }
+  $("match-tile").addEventListener("click", () => {
+    $("tile-px").value = String(int("voxels", 1, 256, 16) * int("splat-px", 1, 64, 2));
+    changed();
   });
   $("cancel").addEventListener("click", () => app.task?.controller.abort());
   $("play").addEventListener("click", play);
@@ -569,6 +693,8 @@ function wire() {
 async function start() {
   fillSelects();
   wire();
+  app.voxels = int("voxels", 1, 256, 16);
+  showPixelInfo(readSettings());
   setStatus("starting");
   app.viewer = new Viewer($("viewer"));
   const threads = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));

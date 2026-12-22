@@ -72,10 +72,36 @@ export function partRoles(assignment, names) {
   return roleTable.length ? { role, roleTable, triangleRoles } : { role, roleTable: [], triangleRoles: null };
 }
 
-/** The contract `render` object for one view. */
-export function renderSettings(look, palette, rotationSteps = 0) {
+/**
+ * The angles a sheet can show, one row each. The model faces +X, its right side -Y.
+ * The renderer turns the model, not the camera or the lights, so one camera turned
+ * through quarter turns lights every side of the model alike. The flat sides all use
+ * the front camera for that reason (its quarter turn shows the right side exactly as
+ * the side camera does, lit as the front is). There is no camera below.
+ */
+export const ANGLES = [
+  { id: "iso_front_right", group: "iso", label: "Front-right", name: "Iso front-right", kind: "iso", turns: 0 },
+  { id: "iso_back_right", group: "iso", label: "Back-right", name: "Iso back-right", kind: "iso", turns: 1 },
+  { id: "iso_back_left", group: "iso", label: "Back-left", name: "Iso back-left", kind: "iso", turns: 2 },
+  { id: "iso_front_left", group: "iso", label: "Front-left", name: "Iso front-left", kind: "iso", turns: 3 },
+  { id: "front", group: "flat", label: "Front", name: "Front", kind: "front", turns: 0 },
+  { id: "right", group: "flat", label: "Right", name: "Right side", kind: "front", turns: 1 },
+  { id: "back", group: "flat", label: "Back", name: "Back", kind: "front", turns: 2 },
+  { id: "left", group: "flat", label: "Left", name: "Left side", kind: "front", turns: 3 },
+  { id: "top", group: "flat", label: "Top", name: "Top", kind: "top", turns: 0 },
+];
+
+/** Named sets of angles. */
+export const ANGLE_SETS = {
+  iso: ["iso_front_right", "iso_back_right", "iso_back_left", "iso_front_left"],
+  sides: ["front", "right", "back", "left", "top"],
+  all: ANGLES.map((a) => a.id),
+};
+
+/** The contract `render` object for one view: the camera `kind` turned by `rotationSteps`. */
+export function renderSettings(look, palette, rotationSteps = 0, kind = look.camera ?? "iso") {
   const render = {
-    camera: { kind: look.camera, rotation_steps: rotationSteps },
+    camera: { kind, rotation_steps: rotationSteps },
     tile_px: look.tilePx,
     splat_px: look.splatPx,
     padding_px: look.paddingPx,

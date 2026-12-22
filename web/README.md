@@ -14,19 +14,32 @@ pixels as the Blender extension and the command-line tool.
 2. Pick an animation clip, the frame rate, and whether it loops (a loop leaves out
    its last frame, which repeats the first). **In place** removes the root's travel
    over the ground, so a walk stays in its cell.
-3. Set the size in tiles and the voxels per tile. **Model faces** says which way the
-   model's front points; glTF models face +Z.
-4. The model's colours are grouped into a palette from its materials, textures and
-   vertex colours. Edit a colour, make it glow (it is then drawn in the emission
-   pass), or give it the style look: bone and ash speckle with a halo in that colour,
-   also drawn in the emission pass.
-5. Choose the look (camera, one view or all four turns, tile and splat size,
-   outline, lighting, speckle, ASCII) and the output (auxiliary passes, scale). The
-   preview shows the current frame as you change settings.
-6. **Render sprite sheet** draws every frame on all CPU cores and offers the
+3. Set the size in tiles and the voxels per tile, from 8 up to 128 for finer
+   detail. **Model faces** says which way the model's front points; glTF models face
+   +Z. A note gives the voxel grid the model spans and warns when it is more than one
+   part may span in the browser (16.8 million cells).
+4. The model's colours are grouped into a palette of up to 32 from its materials,
+   textures and vertex colours. Edit a colour, make it glow (it is then drawn in the
+   emission pass), or give it the style look: bone and ash speckle with a halo in that
+   colour, also drawn in the emission pass.
+5. Tick the angles to render, each one a row of the sheet: the four isometric
+   corners (front-right, back-right, back-left, front-left) and the flat front,
+   right, back, left and top. **Isometric set**, **Cube sides** and **All** tick
+   those sets at once. There is no view from below.
+6. Choose the rest of the look (tile and splat size, outline, lighting, speckle,
+   ASCII) and the output (auxiliary passes, scale). Tile px follows the voxels per
+   tile while it matches them, one splat per voxel; a note shows how many pixels a
+   voxel covers and offers to match them again. The preview shows the current frame
+   as you change settings, with the sheet's expected size.
+7. **Render sprite sheet** draws every frame on all CPU cores and offers the
    sheets, a JSON sidecar, a ZIP of everything, and the frame scenes for the CLI.
 
-A sheet holds at most 240 frames per view. Each view is one row.
+A sheet holds at most 240 frames per angle. Each angle is one row.
+
+The flat sides all use the front camera turned by quarter turns, so the lights,
+which stay with the camera, fall on every side alike; its right side is the side
+camera's view. Face shading (the classic lighting) shades only the isometric angles,
+so pick a light to shade the flat ones.
 
 ### What a part is
 
@@ -40,8 +53,9 @@ stays fixed to it; a skinned or morphing part is posed and voxelized every frame
 
 `<model>_<clip>.json` keeps the fields of the Blender extension's sheet JSON
 (`frame_count`, `frame_size`, `origin`, `fps`, `grid`, `frame_offsets`), so a game
-that reads those sheets reads these, and adds `columns`, `rows` (the camera of each
-row), `times`, `image_size`, `scale`, `size_tiles` and `files` (one sheet per pass).
+that reads those sheets reads these, and adds `columns`, `rows` (each row's angle
+`name`, such as `iso_front_right` or `left`, with its camera and quarter turns),
+`times`, `image_size`, `scale`, `size_tiles` and `files` (one sheet per pass).
 `origin` is the pixel of the scene origin in every cell.
 
 ### Scene files for the CLI
