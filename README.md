@@ -41,6 +41,7 @@ To make these pictures yourself, install the extension in Blender 4.4 or newer a
 ```sh
 blender --background --python-exit-code 1 --python examples/fox_demo.py -- Fox.glb out/
 blender --background --python-exit-code 1 --python examples/fox_settings.py -- Fox.glb out/
+blender --background --python-exit-code 1 --python examples/fox_passes.py -- Fox.glb out/
 ```
 
 The Khronos [BrainStem](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/BrainStem) robot, a standard animation test model made of many parts, each with its own flat colour, under a key, a strong blue side light and a rim:
@@ -50,6 +51,10 @@ The Khronos [BrainStem](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/
 ```sh
 blender --background --python-exit-code 1 --python examples/brainstem_demo.py -- BrainStem.glb out/
 ```
+
+**Export Passes** writes a depth map and a normal map beside every sheet. Here the view turns a quarter each loop: normals in world space change colour with the view, while **Normal Space: Screen** keeps red for right, green for up and blue for towards the viewer, whichever way the Fox is turned.
+
+![The Fox walking and turning beside its depth map and its normal maps in world and screen space](docs/images/fox_passes.gif)
 
 In a game engine the sprites can be lit live. With **Normal Space: Screen** the normal pass becomes a normal map for 2D lights; here Godot lights a dungeon hall of voxelsplat sprites with one lamp, and the Fox walks under it. Left, the same sprites without their normal maps light up evenly; right, every face takes the light by which way it turns, and the shadows are cast from the lamp across the floor.
 
