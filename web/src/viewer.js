@@ -90,12 +90,12 @@ export class Viewer {
     const tile = 1 / fit.scale;
     const ground = new THREE.Vector3(0, 0, 0).applyMatrix4(toModel);
     const tiles = Math.max(4, Math.ceil(Math.max(...fit.size)) + 2);
-    const grid = new THREE.GridHelper(tiles * tile, tiles, 0x8899aa, 0x56606b);
+    const grid = new THREE.GridHelper(tiles * tile, tiles, 0x8a9a5b, 0x3a4429);
     grid.applyMatrix4(new THREE.Matrix4().extractRotation(toModel).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2)));
     grid.position.copy(ground);
     this.helpers.add(grid);
     const front = new THREE.Vector3(1, 0, 0).transformDirection(toModel);
-    this.helpers.add(new THREE.ArrowHelper(front, ground, tile * (fit.size[0] / 2 + 0.8), 0xff7a59, tile * 0.3, tile * 0.18));
+    this.helpers.add(new THREE.ArrowHelper(front, ground, tile * (fit.size[0] / 2 + 0.8), 0xd4e09b, tile * 0.3, tile * 0.18));
     // Look from the sprite camera, turned by the view's quarter turns.
     const turn = new THREE.Matrix4().makeRotationZ((-turns * Math.PI) / 2);
     const toward = TOWARD.clone().applyMatrix4(turn).transformDirection(toModel);

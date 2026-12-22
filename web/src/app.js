@@ -262,7 +262,7 @@ async function preview() {
       clip: clipOf(s), times: [times[frame]], inPlace: s.inPlace, views: [view], signal,
     });
     showCell(cells[0]);
-    $("preview-title").textContent = "Sprite preview (one frame; render the sheet to play it)";
+    $("preview-note").textContent = "one frame · render the sheet to play it";
     app.viewer.show(app.project.rig.root, prepared.fit, view.camera.rotation_steps);
     setStatus("ready");
   });
@@ -270,7 +270,7 @@ async function preview() {
 
 function stopPlaying() {
   app.playing = false;
-  $("play").textContent = "Play";
+  $("play").textContent = "▸ Play";
   $("play").setAttribute("aria-pressed", "false");
 }
 
@@ -281,7 +281,7 @@ function play() {
   }
   if (!app.sheet) return;
   app.playing = true;
-  $("play").textContent = "Pause";
+  $("play").textContent = "❚❚ Pause";
   $("play").setAttribute("aria-pressed", "true");
   const { times, fps } = app.sheet;
   let last = performance.now();
@@ -356,7 +356,7 @@ async function renderSheet() {
     showResults();
     updateScrub(s);
     $("play").disabled = false;
-    $("preview-title").textContent = "Sprite preview";
+    $("preview-note").textContent = "";
     showSheetFrame();
     if (app.sheet.times.length > 1) play();
     setStatus("rendered");
@@ -526,17 +526,25 @@ function wire() {
     });
   }
   for (const type of ["dragleave", "drop"]) drop.addEventListener(type, () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (event) => {
-    event.preventDefault();
-    openFiles(event.dataTransfer.files);
-  });
-  // Dropping a file anywhere else should not open it in the tab.
+  // A model dropped on the drop zone or anywhere else on the page opens here, not in the tab.
   window.addEventListener("dragover", (event) => event.preventDefault());
-  window.addEventListener("drop", (event) => event.preventDefault());
+  window.addEventListener("drop", (event) => {
+    event.preventDefault();
+    if (event.dataTransfer?.files.length) openFiles(event.dataTransfer.files);
+  });
+
+  // On narrow screens the settings are a sheet behind a button.
+  const toggle = $("panel-toggle");
+  const showPanel = (open) => {
+    document.body.classList.toggle("panel-open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => showPanel(!document.body.classList.contains("panel-open")));
 
   const form = $("controls");
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    showPanel(false);
     renderSheet();
   });
   form.addEventListener("input", (event) => {
@@ -570,7 +578,7 @@ async function start() {
     console.warn("render workers unavailable, rendering on the page", error);
     app.pool = await LocalPool.start({ wasm: WASM_URL, size: 1 });
   }
-  $("version").textContent = `Renderer ${app.pool.info.version}, scene format ${app.pool.info.format_version}.`;
+  $("version").textContent = `renderer ${app.pool.info.version} · scene format ${app.pool.info.format_version}`;
   setStatus("idle");
 }
 
