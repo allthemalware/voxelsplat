@@ -127,8 +127,12 @@ pub fn voxelize(
     let mut state = vec![EMPTY; nx * ny * nz];
     let mut roles = vec![0u32; nx * ny * nz];
 
+    // Cells are half-open: a triangle on the plane between two cells belongs to the
+    // upper one. The test box is the cell moved down by `delta`, far above rounding
+    // error, so a face lying exactly on a grid plane hits the cell above it wherever it
+    // sits; building the box from a rounded centre and half-size let such faces miss.
     let delta = size * 1.0e-9;
-    let half = [(size - delta) / 2.0; 3];
+    let half = [size / 2.0; 3];
     for (tri_index, tri) in mesh.triangles.chunks_exact(3).enumerate() {
         let v = [
             verts[tri[0] as usize],
@@ -145,9 +149,9 @@ pub fn voxelize(
             for cy in tlo[1]..=thi[1] {
                 for cx in tlo[0]..=thi[0] {
                     let center = [
-                        cx as f64 * size + half[0],
-                        cy as f64 * size + half[1],
-                        cz as f64 * size + half[2],
+                        cx as f64 * size + half[0] - delta,
+                        cy as f64 * size + half[1] - delta,
+                        cz as f64 * size + half[2] - delta,
                     ];
                     if triangle_box_overlap(center, half, v) {
                         let i = index(
@@ -315,6 +319,28 @@ mod tests {
         let mut sorted = v.cells.clone();
         sorted.sort_by_key(|c| c.coord);
         assert_eq!(sorted, v.cells);
+    }
+
+    #[test]
+    fn grid_aligned_boxes_keep_every_face_wherever_they_sit() {
+        // A box whose faces all lie on grid planes, at many offsets: always solid, with
+        // every face exposed (n^3 - (n - 2)^3 cells for n cells a side).
+        for offset in [0.0_f32, 2.0, 3.25, 11.0, 12.25, 37.5, -5.0, 101.0] {
+            let mut mesh = cube(0.0, 1.25);
+            for p in mesh.positions.iter_mut() {
+                *p += offset;
+            }
+            let v = voxelize(
+                &mesh,
+                &grid(1.0 / 16.0),
+                TopologyMode::SolidRequired,
+                DEFAULT_MAX_CELLS,
+            )
+            .unwrap();
+            let n = 21; // 20 cells plus the layer the upper faces fall in
+            assert_eq!(v.occupied, n * n * n, "offset {offset}");
+            assert_eq!(v.cells.len(), n * n * n - (n - 2).pow(3), "offset {offset}");
+        }
     }
 
     #[test]
