@@ -39,10 +39,29 @@ pub fn clip_plan(model: &Model, settings: &ModelSettings) -> Vec<ModelSettings> 
         .collect()
 }
 
-/// Parses the settings text the game passes in.
+/// Parses the settings text the game passes in. Godot's JSON writes every number as a
+/// float (`12.0`), so whole floats are read as integers before the settings are checked.
 pub fn parse_settings(text: &str) -> Result<ModelSettings, String> {
     let text = if text.trim().is_empty() { "{}" } else { text };
-    ModelSettings::from_json(text).map_err(|e| e.to_string())
+    let mut value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    whole_floats_to_integers(&mut value);
+    ModelSettings::from_json(&value.to_string()).map_err(|e| e.to_string())
+}
+
+fn whole_floats_to_integers(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Number(n) => {
+            if let Some(f) = n.as_f64().filter(|_| n.is_f64()) {
+                // Exactly representable whole numbers only; anything else stays a float.
+                if f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_992.0 {
+                    *value = serde_json::Value::from(f as i64);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(whole_floats_to_integers),
+        serde_json::Value::Object(map) => map.values_mut().for_each(whole_floats_to_integers),
+        _ => {}
+    }
 }
 
 /// Renders every clip in turn; stops early (with an error) once `cancel` is set.
@@ -184,6 +203,21 @@ mod tests {
         assert_eq!(parse_settings("  ").unwrap(), ModelSettings::default());
         assert!(parse_settings("{").is_err());
         assert!(parse_settings(r#"{"views":[]}"#).is_err());
+    }
+
+    #[test]
+    fn whole_floats_from_godot_json_read_as_integers() {
+        let s = parse_settings(r#"{"format":1.0,"voxels_per_tile":16.0,"views":[0.0,1.0],
+            "clips":[{"name":"swing","fps":12.0}],"size":2.5,
+            "render":{"tile_px":16.0,"palette":{"bone":[220.0,210.0,195.0]}}}"#)
+        .unwrap();
+        assert_eq!(s.voxels_per_tile, 16);
+        assert_eq!(s.views, vec![0, 1]);
+        assert_eq!(s.clips[0].fps, 12);
+        assert_eq!(s.size, 2.5);
+        assert_eq!(s.render.tile_px, 16);
+        assert_eq!(s.render.palette["bone"], [220, 210, 195]);
+        assert!(parse_settings(r#"{"voxels_per_tile":16.5}"#).is_err());
     }
 
     #[test]
