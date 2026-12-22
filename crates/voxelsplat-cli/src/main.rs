@@ -1,5 +1,7 @@
 use std::{env, fs, process::ExitCode, time::Instant};
 
+mod model_cmd;
+
 use serde_json::json;
 use voxelsplat_contract::Scene;
 use voxelsplat_core::{
@@ -20,6 +22,10 @@ const USAGE: &str = "usage:
                            origin's position in each cell; --passes writes matching
                            sheets of every pass, with one depth scale for all frames)
   voxelsplat-cli bench    <scene.json> [--iterations N] [--threads N]
+  voxelsplat-cli model-info <model.glb|.gltf>
+  voxelsplat-cli model    <model.glb|.gltf> --settings <s.json> -o <dir> [--threads N] [--scenes <dir>]
+                          (renders a glTF model's clips to sheets, passes and sidecars;
+                           see docs/model.md)
   voxelsplat-cli <scene.json>            (same as validate)";
 
 fn load(path: &str) -> Result<Scene, String> {
@@ -84,6 +90,9 @@ fn write_png(path: &str, image: &voxelsplat_core::render::Image, scale: u32) -> 
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if let Some(command) = args.first().filter(|c| model_cmd::handles(c)) {
+        return model_cmd::run(command, &args[1..]);
+    }
     let (command, rest) = match args.first().map(String::as_str) {
         Some("validate" | "inspect" | "render" | "sheet" | "bench") => {
             (args[0].as_str(), &args[1..])

@@ -112,6 +112,7 @@ No mode promises watertight output without topology prerequisites. The validator
 
 - [ ] Add multi-angle/turntable export after fixed camera views are stable.
 - [x] Gorecraft speckle parity as an opt-in `look.speckle: "gorecraft"` mode, tested against vectors from the game's own implementation (full rig adapter still pending; the left-handed world conversion stays on the consumer side).
+- [x] Load glTF models and render their clips to sheets in Rust (`voxelsplat-model`, CLI `model-info` and `model`; `docs/model.md`), including skinned and morphing meshes, posed every frame.
 - [ ] Consider skinned meshes only after defining how animated deformation maps to stable part-space voxel identities.
 
 ## Known limits

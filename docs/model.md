@@ -1,0 +1,128 @@
+# Rendering glTF models
+
+`voxelsplat-model` turns a glTF 2.0 model into sprite sheets. It follows the web
+page's choices (parts, posing, roles, fitting, frame times, file names, sidecar) and
+uses the core's frame, sheet and pass functions, so a sheet from a model file matches
+what the page and the Blender extension make.
+
+## CLI
+
+```
+voxelsplat-cli model-info <model.glb|.gltf>
+voxelsplat-cli model <model.glb|.gltf> --settings <s.json> -o <dir> [--threads N] [--scenes <dir>]
+```
+
+`model-info` prints JSON: the clips (name, duration), the parts (id, node name, skinned,
+morphing, materials, triangle count, strike), the materials (name, base colour in sRGB,
+textured, the built-in role the name stands for), the default 8-entry colour palette
+(sRGB colour and area share) of the colours no role names, and the bounds in tiles after
+facing and fit at default settings.
+
+`model` writes, per clip, `<base>.png`, `<base>_<pass>.png` for each requested pass
+(`_normal`, `_depth`, `_id`, `_emission`) and `<base>.json`. `<base>` is
+`<model>_<clip>` (names reduced to letters, digits, `_` and `-`), or `<model>_still`
+for a model without animation. `--scenes` also writes each frame's scene file to
+`<dir>/<base>/view<row>/frame<NNN>.json`; `voxelsplat-cli sheet` renders them again.
+
+Output is byte-identical on every platform and at any thread count.
+
+## Settings
+
+All fields are optional; unknown fields are ignored. Defaults match the web page.
+
+```json
+{
+  "format": 1,
+  "facing": "+z",
+  "size": 3, "fit_by": "longest",
+  "voxels_per_tile": 16,
+  "seed": 0, "topology": "solid_fallback",
+  "roles": {
+    "materials": {"Iron": "rust"},
+    "colour_count": 8,
+    "colours": ["bone", "rust"]
+  },
+  "parts": {"Blade": {"strike": true}},
+  "clips": [{"name": "fire", "fps": 12, "loop": false, "in_place": false, "max_frames": 240}],
+  "views": [0, 1, 2, 3],
+  "scale": 1,
+  "passes": ["normal", "depth", "part_id", "emission"],
+  "render": {}
+}
+```
+
+- `facing`: the glTF axis the model's front points along (`+z` is glTF's default,
+  `-z`, `+x`, `-x`). The model is turned so its front faces +X in the scene.
+- `size`, `fit_by`: the model's rest pose is scaled so its longest side (or its
+  height) is `size` tiles, then stood on the floor and centred on the origin.
+- `voxels_per_tile`: 1 to 256. `seed`, `topology` as in the scene contract.
+- `roles`: how triangles get roles, first match wins:
+  1. `materials[<material name>]`;
+  2. the material name itself, when it is a built-in role (`bone ash rust pitch copper
+     frost spark blood candle_amber moss_green water_blue emissive style`);
+  3. weighted k-means over the colours of the remaining triangles (base colour times the
+     texture at the triangle's UV centre times vertex colour, weighted by area), into
+     `colour_count` entries (1 to 24), heaviest first. Entry `i` takes the role
+     `colours[i]`, or `colour_NN` when missing. A group whose role has no built-in
+     colour gets its palette colour in `render.palette`, unless the settings already set
+     it.
+- `parts`: by node name (or part ID). `strike` marks an impact part. Node extras
+  `{"voxelsplat": {"strike": true}}` do the same from the model file.
+- `clips`: options per clip. Omitted or empty renders every clip at defaults
+  (12 fps, looping, in place, at most 240 frames). A model without animation renders one
+  frame as clip `still`. An unknown clip name is an error that lists the clips. A looping
+  clip leaves out the last frame, which repeats the first; `in_place` removes the
+  sideways travel of the shallowest moving node, keeping its height.
+- `views`: camera `rotation_steps`, one sheet row per entry. The sheet has one column per
+  frame.
+- `scale`: whole-number enlargement of the written sheets.
+- `passes`: extra sheets, among `normal`, `depth`, `part_id`, `emission`, `specular`. Depth is
+  normalized over every frame and view together.
+- `render`: the contract's `RenderSettings` (tile size, outline, palette, lighting,
+  ASCII, speckle and so on), copied into every frame scene. `camera.rotation_steps` is set
+  per view.
+
+## Parts
+
+A part is a body that moves as one and gets one outline: the mesh of one node; sibling
+nodes with the same local transform that no clip moves on their own; or every mesh
+skinned to one skeleton (grouped by its top joint). Rigid parts are voxelized once and
+moved by their transform, so their speckle stays put. Skinned and morphing parts are
+posed on the CPU each frame and voxelized in scene space.
+
+## glTF support
+
+GLB; `.gltf` with external or data-URI buffers; PNG and JPEG base colour textures
+(embedded or external, repeat, clamp and mirror wrapping); `COLOR_0`; sparse and
+normalized accessors; node hierarchy and the default scene; skins; morph targets
+(position); animation of translation, rotation, scale and weights with STEP, LINEAR
+(shortest-path slerp) and CUBICSPLINE. Triangle lists, strips and fans. An unreadable
+texture is a warning and the material's colour is used. Draco and meshopt files fail with
+a message naming the extension; export without compression. FBX and OBJ are not read.
+
+## Models made in Blender
+
+Export glTF (binary) with animation enabled.
+
+- Name materials after roles (`bone`, `rust`, ...) to give triangles those roles with no
+  settings. Other materials are grouped by colour.
+- Put `{"voxelsplat": {"strike": true}}` in an object's custom properties; the exporter
+  writes custom properties to node extras (enable "Custom Properties").
+- Blender is Z-up with the front along -Y; the glTF exporter's "+Y Up" option converts it
+  so a model facing -Y in Blender faces +Z in glTF, the default `facing`. If a model
+  turns out sideways in the sheet, set `facing`.
+- One Blender unit is not one tile: the model is rescaled by `size`.
+
+## Library
+
+```rust
+let model = Model::from_glb(&bytes)?.with_name("spike_trap");   // or Model::from_gltf(json, &resolve)
+let info = model.info();                                          // serde::Serialize
+let settings = ModelSettings::from_json(text)?;
+let sheets: Vec<ClipSheets> = render_model(&model, &settings, 0)?; // images, sidecar, file names
+let scenes = frame_scenes(&model, &settings, "fire", 0)?;          // contract scenes of one view
+```
+
+`ClipSheets { clip, base, images, sidecar }` holds the images by `"color"` and pass name
+as the core's `Image` (RGBA); `files()` encodes them as PNG with the sidecar. The crate
+does no file access: external buffers and images come from the `resolve` callback.

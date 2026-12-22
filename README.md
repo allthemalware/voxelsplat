@@ -114,6 +114,21 @@ sheets with every pass, a sidecar JSON in the Blender extension's sheet format,
 and the frame scenes, which the CLI turns into the same sheets byte for byte.
 `web/dist/` is a static site that can be copied to any web host.
 
+## From a model file, without Blender
+
+`voxelsplat-model` loads a glTF 2.0 model (`.glb`, or `.gltf` with its buffers and
+textures) and renders its clips to the same sheets, passes and sidecar as the web
+page, with no Blender and no browser. It reads and returns bytes only, so a game
+can link it.
+
+```sh
+cargo run -p voxelsplat-cli -- model-info trap.glb          # clips, parts, roles, palette (JSON)
+cargo run -p voxelsplat-cli -- model trap.glb --settings trap.settings.json -o sheets/
+```
+
+Settings (facing, size, roles, strike parts, clips, views, passes and the render
+look) and the conventions for models made in Blender are in `docs/model.md`.
+
 ## Command line
 
 ```sh

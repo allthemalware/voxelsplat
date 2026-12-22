@@ -12,4 +12,5 @@ publish.workspace = true
 serde_json.workspace = true
 voxelsplat-contract = { path = "../voxelsplat-contract" }
 voxelsplat-core = { version = "0.1.0", path = "../voxelsplat-core" }
+voxelsplat-model = { path = "../voxelsplat-model" }
 

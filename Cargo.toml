@@ -2,6 +2,7 @@
 members = [
     "crates/voxelsplat-contract",
     "crates/voxelsplat-core",
+    "crates/voxelsplat-model",
     "crates/voxelsplat-cli",
     "crates/voxelsplat-ffi",
     "crates/voxelsplat-wasm",

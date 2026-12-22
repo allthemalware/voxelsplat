@@ -1,0 +1,254 @@
+//! The settings that turn a model into sprite sheets.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use voxelsplat_contract::{RenderSettings, TopologyMode};
+
+use crate::error::ModelError;
+
+/// Which glTF axis the model's front points along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Facing {
+    #[default]
+    #[serde(rename = "+z", alias = "+Z")]
+    PlusZ,
+    #[serde(rename = "-z", alias = "-Z")]
+    MinusZ,
+    #[serde(rename = "+x", alias = "+X")]
+    PlusX,
+    #[serde(rename = "-x", alias = "-X")]
+    MinusX,
+}
+
+impl Facing {
+    /// `[cos, sin]` of the turn about the vertical axis that brings the front to +X.
+    pub(crate) fn turn(self) -> [f64; 2] {
+        match self {
+            Facing::PlusZ => [1.0, 0.0],
+            Facing::MinusZ => [-1.0, 0.0],
+            Facing::PlusX => [0.0, -1.0],
+            Facing::MinusX => [0.0, 1.0],
+        }
+    }
+}
+
+/// What `size` measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitBy {
+    #[default]
+    Longest,
+    Height,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoleSettings {
+    /// Material name to role.
+    pub materials: BTreeMap<String, String>,
+    /// How many palette entries the remaining colours group into (1 to 24).
+    pub colour_count: usize,
+    /// Role names for the palette entries by index, heaviest first; missing ones are
+    /// `colour_01`, `colour_02` and so on.
+    pub colours: Vec<String>,
+}
+
+impl Default for RoleSettings {
+    fn default() -> Self {
+        Self {
+            materials: BTreeMap::new(),
+            colour_count: 8,
+            colours: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartSettings {
+    pub strike: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipSettings {
+    pub name: String,
+    pub fps: u32,
+    #[serde(rename = "loop")]
+    pub looped: bool,
+    pub in_place: bool,
+    pub max_frames: usize,
+}
+
+impl Default for ClipSettings {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            fps: 12,
+            looped: true,
+            in_place: true,
+            max_frames: 240,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelSettings {
+    pub format: u32,
+    pub facing: Facing,
+    /// Size in tiles of the model's longest side (or height).
+    pub size: f64,
+    pub fit_by: FitBy,
+    pub voxels_per_tile: u32,
+    pub seed: u32,
+    pub topology: TopologyMode,
+    pub roles: RoleSettings,
+    /// By node name (or part ID).
+    pub parts: BTreeMap<String, PartSettings>,
+    pub clips: Vec<ClipSettings>,
+    /// Camera `rotation_steps` of each row of the sheet.
+    pub views: Vec<u8>,
+    /// Whole-number enlargement of the written sheets.
+    pub scale: u32,
+    /// Extra sheets besides colour: `normal`, `depth`, `part_id`, `emission`, `specular`.
+    pub passes: Vec<String>,
+    /// Copied into every frame scene; `camera.rotation_steps` is set per view.
+    pub render: RenderSettings,
+}
+
+impl Default for ModelSettings {
+    fn default() -> Self {
+        Self {
+            format: 1,
+            facing: Facing::PlusZ,
+            size: 3.0,
+            fit_by: FitBy::Longest,
+            voxels_per_tile: 16,
+            seed: 0,
+            topology: TopologyMode::SolidFallback,
+            roles: RoleSettings::default(),
+            parts: BTreeMap::new(),
+            clips: Vec::new(),
+            views: vec![0],
+            scale: 1,
+            passes: Vec::new(),
+            render: RenderSettings::default(),
+        }
+    }
+}
+
+/// The extra sheets, in file order.
+pub const PASS_NAMES: [&str; 5] = ["normal", "depth", "part_id", "emission", "specular"];
+
+/// File name suffix of a sheet kind, as the web page and the CLI name them.
+pub fn pass_suffix(pass: &str) -> &'static str {
+    match pass {
+        "normal" => "_normal",
+        "depth" => "_depth",
+        "part_id" => "_id",
+        "emission" => "_emission",
+        "specular" => "_specular",
+        _ => "",
+    }
+}
+
+fn bad(message: impl Into<String>) -> ModelError {
+    ModelError::Settings(message.into())
+}
+
+impl ModelSettings {
+    /// Parses settings JSON and checks it.
+    pub fn from_json(text: &str) -> Result<ModelSettings, ModelError> {
+        let settings: ModelSettings = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    /// The extra sheets requested, as canonical names in file order.
+    pub fn passes_wanted(&self) -> Vec<&'static str> {
+        PASS_NAMES
+            .iter()
+            .copied()
+            .filter(|p| {
+                self.passes
+                    .iter()
+                    .any(|w| w == p || (*p == "part_id" && w == "id"))
+            })
+            .collect()
+    }
+
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if self.format != 1 {
+            return Err(bad(format!("format {} is not supported (this reads format 1)", self.format)));
+        }
+        if !self.size.is_finite() || !(0.25..=64.0).contains(&self.size) {
+            return Err(bad("size must be between 0.25 and 64 tiles"));
+        }
+        if !(1..=256).contains(&self.voxels_per_tile) {
+            return Err(bad("voxels_per_tile must be between 1 and 256"));
+        }
+        if !(1..=64).contains(&self.scale) {
+            return Err(bad("scale must be between 1 and 64"));
+        }
+        if !(1..=24).contains(&self.roles.colour_count) {
+            return Err(bad("roles.colour_count must be between 1 and 24"));
+        }
+        if self.views.is_empty() {
+            return Err(bad("views must list at least one camera rotation"));
+        }
+        for pass in &self.passes {
+            if pass != "color" && pass != "id" && !PASS_NAMES.contains(&pass.as_str()) {
+                return Err(bad(format!(
+                    "unknown pass {pass:?}; the passes are {}",
+                    PASS_NAMES.join(", ")
+                )));
+            }
+        }
+        for clip in &self.clips {
+            if !(1..=60).contains(&clip.fps) {
+                return Err(bad(format!("clip {:?}: fps must be between 1 and 60", clip.name)));
+            }
+            if clip.max_frames == 0 {
+                return Err(bad(format!("clip {:?}: max_frames must be at least 1", clip.name)));
+            }
+        }
+        self.render.validate().map_err(|e| bad(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_settings_are_the_web_defaults() {
+        let s = ModelSettings::from_json("{}").unwrap();
+        assert_eq!(s, ModelSettings::default());
+        assert_eq!(s.render.tile_px, 32);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_render_is_the_contract_type() {
+        let s = ModelSettings::from_json(
+            r#"{"format":1,"facing":"-x","future":true,"render":{"tile_px":48,"outline":null},
+                "clips":[{"name":"fire","loop":false,"fps":24}],"passes":["id","depth"]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.facing, Facing::MinusX);
+        assert_eq!(s.render.tile_px, 48);
+        assert!(s.render.outline.is_none());
+        assert!(!s.clips[0].looped && s.clips[0].fps == 24 && s.clips[0].in_place);
+        assert_eq!(s.passes_wanted(), vec!["depth", "part_id"]);
+    }
+
+    #[test]
+    fn bad_values_are_named() {
+        let e = ModelSettings::from_json(r#"{"passes":["sparkle"]}"#).unwrap_err();
+        assert!(e.to_string().contains("sparkle"));
+        assert!(ModelSettings::from_json(r#"{"voxels_per_tile":0}"#).is_err());
+        assert!(ModelSettings::from_json(r#"{"views":[]}"#).is_err());
+    }
+}
