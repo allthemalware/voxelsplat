@@ -24,10 +24,15 @@ The voxelsplat frames are sprite sheets straight from the Blender extension, sho
 
 ![The Fox in Blender's 3D Viewport beside the VoxelSplat panel](docs/images/blender_panel.png)
 
+The settings change the look a great deal. Here the Fox walks under one after another: voxel size, splat size, outline, rotation, camera and palette, and last the depth pass that **Export Passes** writes beside each sheet.
+
+![The Fox walking in voxelsplat as the settings change, one caption at a time](docs/images/fox_settings.gif)
+
 To make these pictures yourself, install the extension in Blender 4.4 or newer and ImageMagick 7, download [Fox.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox/glTF-Binary) and run:
 
 ```sh
 blender --background --python-exit-code 1 --python examples/fox_demo.py -- Fox.glb out/
+blender --background --python-exit-code 1 --python examples/fox_settings.py -- Fox.glb out/
 ```
 
 <sub>Fox model by PixelMannen ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)); rigging and animation by tomkranis, and glTF conversion by AsoboStudio and scurest (both [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It was resized, turned and re-rendered for these pictures, which are also under CC BY 4.0.</sub>
