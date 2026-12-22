@@ -55,6 +55,10 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
   `-z`, `+x`, `-x`). The model is turned so its front faces +X in the scene.
 - `size`, `fit_by`: the model's rest pose is scaled so its longest side (or its
   height) is `size` tiles, then stood on the floor and centred on the origin.
+  `fit_by: "origin"` instead keeps the model where it was modelled: its origin stays at
+  the scene origin and `units_per_tile` model units (default 1) make one tile, so a prop
+  modelled around a cell centre, such as a trap hung from the ceiling, keeps its place.
+  `size` is then ignored.
 - `voxels_per_tile`: 1 to 256. `seed`, `topology` as in the scene contract.
 - `roles`: how triangles get roles, first match wins:
   1. `materials[<material name>]`;

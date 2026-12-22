@@ -33,13 +33,16 @@ impl Facing {
     }
 }
 
-/// What `size` measures.
+/// What `size` measures, or `Origin` to keep the model where it was modelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FitBy {
     #[default]
     Longest,
     Height,
+    /// No fitting: the model's origin stays at the scene origin and `units_per_tile`
+    /// model units make one tile. For props placed relative to a cell, such as traps.
+    Origin,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +104,8 @@ pub struct ModelSettings {
     /// Size in tiles of the model's longest side (or height).
     pub size: f64,
     pub fit_by: FitBy,
+    /// Model units per tile when `fit_by` is `origin`.
+    pub units_per_tile: f64,
     pub voxels_per_tile: u32,
     pub seed: u32,
     pub topology: TopologyMode,
@@ -125,6 +130,7 @@ impl Default for ModelSettings {
             facing: Facing::PlusZ,
             size: 3.0,
             fit_by: FitBy::Longest,
+            units_per_tile: 1.0,
             voxels_per_tile: 16,
             seed: 0,
             topology: TopologyMode::SolidFallback,
@@ -185,6 +191,9 @@ impl ModelSettings {
         }
         if !self.size.is_finite() || !(0.25..=64.0).contains(&self.size) {
             return Err(bad("size must be between 0.25 and 64 tiles"));
+        }
+        if !self.units_per_tile.is_finite() || !(1e-3..=1e3).contains(&self.units_per_tile) {
+            return Err(bad("units_per_tile must be between 0.001 and 1000"));
         }
         if !(1..=256).contains(&self.voxels_per_tile) {
             return Err(bad("voxels_per_tile must be between 1 and 256"));

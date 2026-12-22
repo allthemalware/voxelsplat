@@ -245,6 +245,29 @@ fn facing_turns_the_front_to_plus_x() {
 }
 
 #[test]
+fn origin_fit_keeps_the_model_where_it_was_modelled() {
+    let model = Model::from_glb(&tall_box()).unwrap();
+    let centred = model.fit(&settings(json!({"size": 2})));
+    for (units, scale) in [(1.0, 1.0), (2.0, 0.5)] {
+        let fit = model.fit(&settings(json!({"fit_by": "origin", "units_per_tile": units, "size": 7})));
+        assert_eq!(fit.scale, scale);
+        // No translation: the model's origin is the scene origin.
+        assert_eq!([fit.matrix[3], fit.matrix[7], fit.matrix[11]], [0.0, 0.0, 0.0]);
+        // The bounds are the model's own, scaled, not centred; `size` is ignored.
+        for k in 0..3 {
+            assert!((fit.max[k] - fit.min[k] - fit.size[k]).abs() < 1e-9);
+        }
+        assert!((fit.size[0] - 2.0 * scale).abs() < 1e-9, "{:?}", fit.size);
+    }
+    // The centred fit moves the same box; the origin fit does not.
+    let origin = model.fit(&settings(json!({"fit_by": "origin"})));
+    assert!(centred.matrix != origin.matrix);
+    // Bad values are rejected.
+    let bad = serde_json::from_value::<ModelSettings>(json!({"fit_by": "origin", "units_per_tile": 0})).unwrap();
+    assert!(bad.validate().is_err());
+}
+
+#[test]
 fn gltf_with_external_buffer_loads_through_the_resolver() {
     let mut b = Builder::default();
     let (p, i) = box_geometry([0.0; 3], [0.5; 3]);

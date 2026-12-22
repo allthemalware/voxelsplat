@@ -63,9 +63,19 @@ impl Model {
             hi = [1.0; 3];
         }
         let extent = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        if settings.fit_by == FitBy::Origin {
+            let scale = 1.0 / settings.units_per_tile;
+            return Fit {
+                matrix: math::mul(&math::scaling(scale, scale, scale), &axes),
+                scale,
+                size: extent.map(|e| e * scale),
+                min: lo.map(|v| v * scale),
+                max: hi.map(|v| v * scale),
+            };
+        }
         let measure = match settings.fit_by {
             FitBy::Height => extent[2],
-            FitBy::Longest => extent[0].max(extent[1]).max(extent[2]),
+            FitBy::Longest | FitBy::Origin => extent[0].max(extent[1]).max(extent[2]),
         };
         let scale = if measure > 0.0 { settings.size / measure } else { 1.0 };
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
