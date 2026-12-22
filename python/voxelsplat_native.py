@@ -8,10 +8,10 @@ import sys
 from pathlib import Path
 
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 
 # Order of the images vs_render_scene_passes writes.
-PASS_NAMES = ("color", "normal", "depth", "part_id", "emission")
+PASS_NAMES = ("color", "normal", "depth", "part_id", "emission", "specular")
 
 
 class VoxelSplatError(RuntimeError):

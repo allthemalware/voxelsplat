@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub const FORMAT_VERSION: &str = "1.4.0";
+pub const FORMAT_VERSION: &str = "1.5.0";
 pub const SUPPORTED_MAJOR: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174,6 +174,183 @@ pub struct RenderSettings {
     /// right face shades of `look`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lighting: Option<Lighting>,
+    /// Named material looks (1.5), usable by `role_looks` next to the built-in ones.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub looks: BTreeMap<String, MaterialLook>,
+    /// Which look each role's flecks follow (1.5); roles missing here keep `flecks`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_looks: BTreeMap<String, String>,
+    /// Metalness and roughness per role (1.5), for the specular pass and lighting.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub surfaces: BTreeMap<String, Surface>,
+    /// Halo overrides per part ID (1.5); `null` removes that part's halo.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_outlines: BTreeMap<String, Option<SectionOutline>>,
+    /// Halo overrides per role (1.5); `null` removes the halo of that role's ink.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_outlines: BTreeMap<String, Option<SectionOutline>>,
+    /// Lines between overlapping sections (1.5); missing or `null` is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separation: Option<Separation>,
+}
+
+/// Names of the looks every scene may use without defining them.
+pub const BUILTIN_LOOKS: [&str; 7] = [
+    "flecks", "none", "grain", "strata", "plates", "mottle", "hatch",
+];
+
+/// Largest accepted look `scale` entry.
+pub const MAX_LOOK_SCALE: u32 = 65_536;
+
+/// Largest side of a `tile` look's grid.
+pub const MAX_TILE_SIDE: u32 = 64;
+
+/// How a look lays out its light and dark flecks (1.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookPattern {
+    /// Independent flecks from the speckle hash, as before.
+    #[default]
+    Flecks,
+    /// No flecks at all.
+    None,
+    /// Wood: streaks along `axis`.
+    Grain,
+    /// Stone: layers across `axis`.
+    Strata,
+    /// Metal: dark seams every `scale` cells with light rivets at the plate corners.
+    Plates,
+    /// Cloth or skin: blotches from a coarse hash grid of `scale` cells.
+    Mottle,
+    /// Diagonal lines across each face, `scale[0]` cells apart.
+    Hatch,
+    /// A tile of `tile` laid on each face.
+    Tile,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookAxis {
+    X,
+    Y,
+    #[default]
+    Z,
+}
+
+impl LookAxis {
+    pub fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
+}
+
+/// A repeating w x h pattern: 0 base, 1 light, 2 dark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookTile {
+    pub size: [u32; 2],
+    pub values: Vec<u8>,
+}
+
+/// One named material look (1.5). Every pattern is a pure integer function of the
+/// part-local cell, the part, `seed` and these fields.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialLook {
+    pub pattern: LookPattern,
+    /// Mixed into the hash: one shape, a different fleck layout per seed.
+    pub seed: u32,
+    pub scale: [u32; 3],
+    pub axis: LookAxis,
+    /// Share of cells (0 to 1) that take the light fleck; missing means `look.fleck_light`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<f64>,
+    /// Share of cells (0 to 1) that take the dark fleck; missing means `look.fleck_dark`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<f64>,
+    /// Draw light flecks in this role's colour instead of a lighter shade.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_role: Option<String>,
+    /// Draw dark flecks in this role's colour instead of a darker shade.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_role: Option<String>,
+    /// Required by (and only used for) the `tile` pattern.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tile: Option<LookTile>,
+}
+
+impl Default for MaterialLook {
+    fn default() -> Self {
+        Self {
+            pattern: LookPattern::Flecks,
+            seed: 0,
+            scale: [1; 3],
+            axis: LookAxis::Z,
+            light: None,
+            dark: None,
+            light_role: None,
+            dark_role: None,
+            tile: None,
+        }
+    }
+}
+
+/// Metalness and roughness of a role (1.5).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Surface {
+    pub metallic: f64,
+    pub roughness: f64,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            metallic: 0.0,
+            roughness: 1.0,
+        }
+    }
+}
+
+/// A halo override for one part or role (1.5); missing fields keep the global outline's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SectionOutline {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub px: Option<u32>,
+}
+
+/// What separation lines tell apart (1.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SeparationBy {
+    #[default]
+    Part,
+    Role,
+}
+
+/// Lines drawn where one section overlaps another behind it (1.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Separation {
+    pub by: SeparationBy,
+    pub color: [u8; 3],
+    /// Width of the line in pixels, 1 to 16.
+    pub px: u32,
+}
+
+impl Default for Separation {
+    fn default() -> Self {
+        Self {
+            by: SeparationBy::Part,
+            color: [16, 14, 20],
+            px: 1,
+        }
+    }
 }
 
 fn is_default_normal_space(space: &NormalSpace) -> bool {
@@ -291,6 +468,12 @@ impl Default for RenderSettings {
             ascii: None,
             lighting: None,
             normal_space: NormalSpace::World,
+            looks: BTreeMap::new(),
+            role_looks: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
+            part_outlines: BTreeMap::new(),
+            role_outlines: BTreeMap::new(),
+            separation: None,
         }
     }
 }
@@ -385,6 +568,11 @@ impl Scene {
         }
         if let Some(render) = &self.render {
             render.validate()?;
+            if render.uses_1_5_fields() && parse_version(&self.format_version) < Some((1, 5, 0)) {
+                return Err(ValidationError::InvalidRenderSetting(
+                    "looks, surfaces, outlines and separation need format_version 1.5.0 or later",
+                ));
+            }
         }
 
         let mut ids = BTreeSet::new();
@@ -458,7 +646,74 @@ impl RenderSettings {
         self.outline_px.unwrap_or(self.splat_px)
     }
 
+    /// Whether any field new in 1.5 is set.
+    pub fn uses_1_5_fields(&self) -> bool {
+        !(self.looks.is_empty()
+            && self.role_looks.is_empty()
+            && self.surfaces.is_empty()
+            && self.part_outlines.is_empty()
+            && self.role_outlines.is_empty()
+            && self.separation.is_none())
+    }
+
+    fn validate_1_5(&self) -> Result<(), ValidationError> {
+        use ValidationError::InvalidRenderSetting as Bad;
+        for look in self.looks.values() {
+            if look.scale.iter().any(|&v| v == 0 || v > MAX_LOOK_SCALE) {
+                return Err(Bad("looks.scale"));
+            }
+            for share in [look.light, look.dark].into_iter().flatten() {
+                if !(0.0..=1.0).contains(&share) {
+                    return Err(Bad("looks.light/dark"));
+                }
+            }
+            match (&look.tile, look.pattern) {
+                (Some(tile), _) => {
+                    let [w, h] = tile.size;
+                    let side_ok = |v: u32| (1..=MAX_TILE_SIDE).contains(&v);
+                    if !side_ok(w)
+                        || !side_ok(h)
+                        || tile.values.len() != (w * h) as usize
+                        || tile.values.iter().any(|&v| v > 2)
+                    {
+                        return Err(Bad("looks.tile"));
+                    }
+                }
+                (None, LookPattern::Tile) => return Err(Bad("looks.tile")),
+                (None, _) => {}
+            }
+        }
+        for name in self.role_looks.values() {
+            if !self.looks.contains_key(name) && !BUILTIN_LOOKS.contains(&name.as_str()) {
+                return Err(Bad("role_looks"));
+            }
+        }
+        for surface in self.surfaces.values() {
+            let unit = |v: f64| v.is_finite() && (0.0..=1.0).contains(&v);
+            if !unit(surface.metallic) || !unit(surface.roughness) {
+                return Err(Bad("surfaces"));
+            }
+        }
+        for outline in self
+            .part_outlines
+            .values()
+            .chain(self.role_outlines.values())
+            .flatten()
+        {
+            if matches!(outline.px, Some(px) if px == 0 || px > 64) {
+                return Err(Bad("part_outlines/role_outlines px"));
+            }
+        }
+        if let Some(separation) = &self.separation {
+            if separation.px == 0 || separation.px > 16 {
+                return Err(Bad("separation.px"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_1_5()?;
         if self.tile_px == 0 || self.tile_px > MAX_TILE_PX {
             return Err(ValidationError::InvalidRenderSetting("tile_px"));
         }
@@ -921,11 +1176,181 @@ mod tests {
         assert!(serde_json::from_str::<RenderSettings>(r#"{"snap":"other"}"#).is_err());
     }
 
+    fn with_1_5(settings: RenderSettings) -> Scene {
+        let mut scene = scene();
+        scene.format_version = "1.5.0".to_owned();
+        scene.render = Some(settings);
+        scene
+    }
+
+    #[test]
+    fn rejects_malformed_looks_surfaces_outlines_and_separation() {
+        let tile = |size: [u32; 2], values: Vec<u8>| MaterialLook {
+            pattern: LookPattern::Tile,
+            tile: Some(LookTile { size, values }),
+            ..MaterialLook::default()
+        };
+        let one_look = |look: MaterialLook| RenderSettings {
+            looks: BTreeMap::from([("x".to_owned(), look)]),
+            ..RenderSettings::default()
+        };
+        let surface = |metallic, roughness| RenderSettings {
+            surfaces: BTreeMap::from([(
+                "rust".to_owned(),
+                Surface {
+                    metallic,
+                    roughness,
+                },
+            )]),
+            ..RenderSettings::default()
+        };
+        let outline = |px| RenderSettings {
+            part_outlines: BTreeMap::from([(
+                "base".to_owned(),
+                Some(SectionOutline { color: None, px }),
+            )]),
+            ..RenderSettings::default()
+        };
+        let separation = |px| RenderSettings {
+            separation: Some(Separation {
+                px,
+                ..Separation::default()
+            }),
+            ..RenderSettings::default()
+        };
+        let cases = [
+            (
+                RenderSettings {
+                    role_looks: BTreeMap::from([("rust".to_owned(), "missing".to_owned())]),
+                    ..RenderSettings::default()
+                },
+                "role_looks",
+            ),
+            (
+                one_look(MaterialLook {
+                    scale: [4, 0, 4],
+                    ..MaterialLook::default()
+                }),
+                "looks.scale",
+            ),
+            (
+                one_look(MaterialLook {
+                    scale: [MAX_LOOK_SCALE + 1, 1, 1],
+                    ..MaterialLook::default()
+                }),
+                "looks.scale",
+            ),
+            (
+                one_look(MaterialLook {
+                    light: Some(1.5),
+                    ..MaterialLook::default()
+                }),
+                "looks.light/dark",
+            ),
+            (
+                one_look(MaterialLook {
+                    dark: Some(f64::NAN),
+                    ..MaterialLook::default()
+                }),
+                "looks.light/dark",
+            ),
+            // Tiles: missing, wrong length, empty, too wide, value out of range.
+            (
+                one_look(MaterialLook {
+                    pattern: LookPattern::Tile,
+                    ..MaterialLook::default()
+                }),
+                "looks.tile",
+            ),
+            (one_look(tile([2, 2], vec![0, 1, 2])), "looks.tile"),
+            (one_look(tile([0, 2], vec![])), "looks.tile"),
+            (
+                one_look(tile([MAX_TILE_SIDE + 1, 1], vec![0; 65])),
+                "looks.tile",
+            ),
+            (one_look(tile([1, 2], vec![0, 3])), "looks.tile"),
+            (surface(1.5, 0.5), "surfaces"),
+            (surface(0.5, -0.1), "surfaces"),
+            (surface(f64::NAN, 0.5), "surfaces"),
+            (outline(Some(0)), "part_outlines/role_outlines px"),
+            (outline(Some(65)), "part_outlines/role_outlines px"),
+            (separation(0), "separation.px"),
+            (separation(17), "separation.px"),
+        ];
+        assert_eq!(
+            with_1_5(RenderSettings {
+                looks: BTreeMap::from([("ok".to_owned(), tile([1, 2], vec![1, 2]))]),
+                role_looks: BTreeMap::from([
+                    ("rust".to_owned(), "ok".to_owned()),
+                    ("bone".to_owned(), "grain".to_owned()),
+                ]),
+                surfaces: BTreeMap::from([("rust".to_owned(), Surface::default())]),
+                part_outlines: BTreeMap::from([("base".to_owned(), None)]),
+                separation: Some(Separation::default()),
+                ..RenderSettings::default()
+            })
+            .validate(),
+            Ok(())
+        );
+        for (settings, name) in cases {
+            assert_eq!(
+                with_1_5(settings).validate(),
+                Err(ValidationError::InvalidRenderSetting(name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_new_fields_need_format_1_5_and_parse_strictly() {
+        let settings = RenderSettings {
+            surfaces: BTreeMap::from([("rust".to_owned(), Surface::default())]),
+            ..RenderSettings::default()
+        };
+        let mut scene = with_1_5(settings);
+        assert_eq!(scene.validate(), Ok(()));
+        scene.format_version = "1.4.0".to_owned();
+        assert!(scene.validate().is_err());
+        scene.render = Some(RenderSettings::default());
+        assert_eq!(scene.validate(), Ok(()));
+
+        // Unknown axes and patterns do not parse.
+        assert!(serde_json::from_str::<MaterialLook>(r#"{"axis":"w"}"#).is_err());
+        assert!(serde_json::from_str::<MaterialLook>(r#"{"pattern":"swirl"}"#).is_err());
+        assert!(serde_json::from_str::<Separation>(r#"{"by":"layer"}"#).is_err());
+
+        let parsed: RenderSettings = serde_json::from_str(
+            r#"{"looks":{"iron_plate":{"pattern":"plates","scale":[4,4,4],"seed":3,
+                "light":0.08,"dark":0.2}},
+                "role_looks":{"rust":"iron_plate","bone":"grain"},
+                "surfaces":{"rust":{"metallic":0.8,"roughness":0.35},"bone":{"roughness":0.9}},
+                "part_outlines":{"blade":{"color":[255,255,255],"px":1},"base":null},
+                "role_outlines":{"style":{"color":[200,40,40]}},
+                "separation":{"by":"part","color":[10,8,12],"px":1}}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.looks["iron_plate"].pattern, LookPattern::Plates);
+        assert_eq!(parsed.looks["iron_plate"].axis, LookAxis::Z);
+        assert_eq!(parsed.surfaces["bone"].metallic, 0.0);
+        assert_eq!(parsed.part_outlines["base"], None);
+        assert_eq!(parsed.role_outlines["style"].unwrap().px, None);
+        assert!(parsed.uses_1_5_fields());
+        // Unset, they leave no trace in the JSON.
+        let plain = serde_json::to_string(&RenderSettings::default()).unwrap();
+        for key in ["looks", "surfaces", "outlines", "separation"] {
+            assert!(!plain.contains(key), "{key}");
+        }
+        let round: RenderSettings =
+            serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(round, parsed);
+    }
+
     #[test]
     fn validates_the_versioned_fixtures() {
         for fixture in [
             include_str!("../../../fixtures/cube.scene.json"),
             include_str!("../../../fixtures/trap.scene.json"),
+            include_str!("../../../fixtures/trap_looks.scene.json"),
         ] {
             let scene: Scene = serde_json::from_str(fixture).expect("fixture must be valid JSON");
             assert_eq!(scene.validate(), Ok(()));

@@ -3,12 +3,18 @@
 //! Only IEEE basic operations are used, and every ordering is fully specified,
 //! so output is byte-identical across platforms and thread counts.
 
-use voxelsplat_contract::{Light, Lighting, NormalSpace, RenderSettings, SnapMode, SpeckleMode};
+use std::collections::BTreeMap;
+
+use voxelsplat_contract::{
+    Light, Lighting, LookPattern, MaterialLook, NormalSpace, RenderSettings, SeparationBy,
+    SnapMode, SpeckleMode, Surface,
+};
 
 use crate::{
     GridCoord,
     camera::Projector,
     linalg::{Vec3, dot},
+    looks::{self, Fleck},
     palette,
     scene::VoxelScene,
     speckle, speckle_gorecraft,
@@ -104,6 +110,20 @@ impl Image {
         }
     }
 
+    /// Fills a rectangle with one RGBA value, clipped to the image.
+    pub fn fill_rect_rgba(&mut self, x: i64, y: i64, w: u32, h: u32, rgba: [u8; 4]) {
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + i64::from(w)).min(i64::from(self.width));
+        let y1 = (y + i64::from(h)).min(i64::from(self.height));
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let i = (py as usize * self.width as usize + px as usize) * 4;
+                self.rgba[i..i + 4].copy_from_slice(&rgba);
+            }
+        }
+    }
+
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         [
@@ -160,9 +180,15 @@ struct Splat {
     x: i64,
     y: i64,
     color: [u8; 3],
-    halo: Option<[u8; 3]>,
+    /// Halo colour and how far it reaches past the splat, in pixels.
+    halo: Option<([u8; 3], i64)>,
     normal: [u8; 3],
     emission: [u8; 3],
+    specular: [u8; 4],
+    /// Index of the part in the scene.
+    part: u32,
+    /// Number of the splat's role, in order of first use.
+    role: u32,
 }
 
 /// Colour image plus auxiliary passes sharing its dimensions and splat coverage.
@@ -172,7 +198,11 @@ struct Splat {
 ///   or over a given [`DepthRange`] (see [`render_passes_with_depth`]).
 /// - `part_id`: red = low byte, green = high byte of `part_index + 1`; blue 0.
 ///
-/// Auxiliary pixels are opaque only where an ink splat is visible (halos are excluded).
+/// - `specular` (1.5): specular colour in RGB, `mix(4% grey, role colour, metallic)`
+///   times `1 - roughness`, and gloss `round((1 - roughness) * 255)` in alpha.
+///
+/// Auxiliary pixels are written only where an ink splat is visible (halos are
+/// excluded). In `specular` the alpha is the gloss, so a matte surface is transparent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Passes {
     pub color: Image,
@@ -181,6 +211,8 @@ pub struct Passes {
     pub part_id: Image,
     /// Unshaded palette colour for `emissive` and `style` roles; black elsewhere.
     pub emission: Image,
+    /// Specular colour and gloss for a 2D engine's specular slot.
+    pub specular: Image,
     /// Where the scene origin lands; see [`Frame::origin`].
     pub origin: [i32; 2],
 }
@@ -244,23 +276,7 @@ fn shade(color: [u8; 3], factor: [f64; 3], linear: bool) -> [f64; 3] {
 fn light_at(lighting: &Lighting, point: Vec3, normal: Vec3) -> [f64; 3] {
     let mut total = lighting.ambient;
     for light in &lighting.lights {
-        let (towards, irradiance, color) = match light {
-            Light::Sun {
-                direction,
-                color,
-                strength,
-            } => (direction.map(|v| -v), *strength, color),
-            Light::Point {
-                position,
-                color,
-                strength,
-            } => {
-                let offset = [0, 1, 2].map(|k| position[k] - point[k]);
-                let distance_sq = dot(offset, offset).max(1e-6);
-                (offset, strength / distance_sq, color)
-            }
-        };
-        let Some(towards) = crate::linalg::normalize(towards) else {
+        let Some((towards, irradiance, color)) = light_terms(light, point) else {
             continue;
         };
         let cosine = dot(normal, towards).max(0.0);
@@ -271,6 +287,87 @@ fn light_at(lighting: &Lighting, point: Vec3, normal: Vec3) -> [f64; 3] {
     if lighting.steps > 0 {
         let steps = f64::from(lighting.steps);
         total = total.map(|v| (v * steps).round() / steps);
+    }
+    total
+}
+
+/// A light's unit direction towards `point`'s side, its irradiance there and its colour.
+fn light_terms(light: &Light, point: Vec3) -> Option<(Vec3, f64, [f64; 3])> {
+    let (towards, irradiance, color) = match light {
+        Light::Sun {
+            direction,
+            color,
+            strength,
+        } => (direction.map(|v| -v), *strength, *color),
+        Light::Point {
+            position,
+            color,
+            strength,
+        } => {
+            let offset = [0, 1, 2].map(|k| position[k] - point[k]);
+            let distance_sq = dot(offset, offset).max(1e-6);
+            (offset, strength / distance_sq, *color)
+        }
+    };
+    crate::linalg::normalize(towards).map(|towards| (towards, irradiance, color))
+}
+
+/// `x` to the power `n` by repeated squaring: basic operations only, in a fixed order.
+fn power(mut x: f64, mut n: u32) -> f64 {
+    let mut result = 1.0;
+    while n > 0 {
+        if n & 1 == 1 {
+            result *= x;
+        }
+        x *= x;
+        n >>= 1;
+    }
+    result
+}
+
+/// Blinn-Phong highlight exponent of a roughness: 2 (rough) to 128 (smooth).
+fn highlight_exponent(roughness: f64) -> u32 {
+    let gloss = 1.0 - roughness;
+    2 + (gloss * gloss * 126.0).round() as u32
+}
+
+/// Linear specular reflectance of a surface, per channel: `mix(4%, role colour,
+/// metallic) * (1 - roughness)`.
+fn specular_reflectance(surface: &Surface, base: [u8; 3]) -> [f64; 3] {
+    base.map(|c| {
+        let role = f64::from(SRGB_TO_LINEAR[c as usize]) / 65535.0;
+        (0.04 + (role - 0.04) * surface.metallic) * (1.0 - surface.roughness)
+    })
+}
+
+/// Highlights the lights add to a point, per channel in linear light, as a Blinn-Phong
+/// lobe towards the camera. `normal` and `to_camera` are in the camera's turned space;
+/// `turn` brings a world vector there.
+fn highlights_at(
+    lighting: &Lighting,
+    turn: impl Fn(Vec3) -> Vec3,
+    point: Vec3,
+    normal: Vec3,
+    to_camera: Vec3,
+    exponent: u32,
+) -> [f64; 3] {
+    let mut total = [0.0; 3];
+    for light in &lighting.lights {
+        let Some((towards, irradiance, color)) = light_terms(light, point) else {
+            continue;
+        };
+        let towards = turn(towards);
+        if dot(normal, towards) <= 0.0 {
+            continue;
+        }
+        let Some(half) = crate::linalg::normalize([0, 1, 2].map(|k| towards[k] + to_camera[k]))
+        else {
+            continue;
+        };
+        let lobe = power(dot(normal, half).max(0.0), exponent);
+        for k in 0..3 {
+            total[k] += color[k] * irradiance * lobe / std::f64::consts::PI;
+        }
     }
     total
 }
@@ -345,6 +442,59 @@ pub fn render_passes_with_depth(
     raster(&parts, settings, depth_range)
 }
 
+/// The fleck a cell takes and the roles whose colours replace its light and dark shades.
+/// Roles without a look keep the speckle driven by `look`.
+fn fleck_of<'a>(
+    settings: &'a RenderSettings,
+    role: &str,
+    (coord, normal, part_index): (GridCoord, Vec3, u32),
+    (part_id, salt): (&str, u32),
+    grid_seed: u32,
+) -> (Fleck, Option<&'a str>, Option<&'a str>) {
+    let look = &settings.look;
+    let named = settings.role_looks.get(role);
+    let defined: Option<&MaterialLook> = named.and_then(|name| settings.looks.get(name));
+    let builtin = match defined {
+        Some(_) => None,
+        None => named.and_then(|name| looks::builtin(name)),
+    };
+    let material = defined.or(builtin.as_ref());
+    let (light_role, dark_role) = defined.map_or((None, None), |m| {
+        (m.light_role.as_deref(), m.dark_role.as_deref())
+    });
+    let (light, dark) = material.map_or((look.fleck_light, look.fleck_dark), |m| {
+        (
+            m.light.unwrap_or(look.fleck_light),
+            m.dark.unwrap_or(look.fleck_dark),
+        )
+    });
+    let kind = match material {
+        Some(m) if m.pattern != LookPattern::Flecks => {
+            looks::classify(m, light, dark, coord, normal, salt)
+        }
+        _ => {
+            // Seed 0 is the plain speckle; other seeds move the flecks around.
+            let seed = material.map_or(0, |m| m.seed);
+            let value = f64::from(match look.speckle {
+                SpeckleMode::Fnv => {
+                    speckle(part_id, coord, grid_seed ^ seed.wrapping_mul(0x9e37_79b1))
+                }
+                SpeckleMode::Gorecraft => {
+                    speckle_gorecraft(coord, part_index ^ seed.wrapping_mul(0x9e37_79b1))
+                }
+            });
+            if value < light {
+                Fleck::Light
+            } else if value > 1.0 - dark {
+                Fleck::Dark
+            } else {
+                Fleck::Base
+            }
+        }
+    };
+    (kind, light_role, dark_role)
+}
+
 /// Projects, shades and orders the visible splats: parts back to front, each part's
 /// splats back to front. Entries are (part depth, part index, splats).
 fn gather(
@@ -363,12 +513,16 @@ fn gather(
     let ash = palette::lookup("ash", &settings.palette);
     let style = palette::lookup("style", &settings.palette);
     let halo_bg = settings.outline;
+    let halo_reach = i64::from(settings.halo_px());
     let lit = settings.lighting.is_some();
     let screen = projector.screen_axes();
+    let mut role_numbers: BTreeMap<&str, u32> = BTreeMap::new();
 
     // (part depth, index, splats)
     let mut parts: Vec<(f64, usize, Vec<Splat>)> = Vec::new();
     for (index, part) in scene.parts.iter().enumerate() {
+        let salt = looks::part_salt(&part.id);
+        let part_outline = settings.part_outlines.get(&part.id);
         let mut splats = Vec::with_capacity(part.cells.len());
         let mut centroid = [0.0; 3];
         for cell in &part.cells {
@@ -419,28 +573,88 @@ fn gather(
                     }; 3]
                 }
             };
-            let fleck = f64::from(match look.speckle {
-                SpeckleMode::Fnv => speckle(&part.id, cell.coord, seed),
-                SpeckleMode::Gorecraft => speckle_gorecraft(cell.coord, index as u32),
-            });
+            let surface = settings.surfaces.get(role);
+            let reflectance = surface.map(|surface| specular_reflectance(surface, base));
+            // Metal takes its colour from the highlight, not from diffuse light.
+            let diffuse = match surface {
+                Some(surface) if lit => factor.map(|v| v * (1.0 - surface.metallic)),
+                _ => factor,
+            };
+
+            let (kind, light_role, dark_role) = fleck_of(
+                settings,
+                role,
+                (cell.coord, cell.normal, index as u32),
+                (&part.id, salt),
+                seed,
+            );
             let rgb = if is_style {
-                shade(
-                    if fleck < look.fleck_light { ash } else { bone },
-                    factor,
-                    lit,
-                )
+                shade(if kind == Fleck::Light { ash } else { bone }, diffuse, lit)
             } else {
-                let mut c = shade(base, factor, lit);
-                if fleck < look.fleck_light {
-                    let b = shade(bone, factor, lit);
-                    for k in 0..3 {
-                        c[k] += (b[k] - c[k]) * look.fleck_blend;
+                let mut c = shade(base, diffuse, lit);
+                match kind {
+                    Fleck::Light => {
+                        if let Some(name) = light_role {
+                            c = shade(palette::lookup(name, &settings.palette), diffuse, lit);
+                        } else {
+                            let b = shade(bone, diffuse, lit);
+                            for k in 0..3 {
+                                c[k] += (b[k] - c[k]) * look.fleck_blend;
+                            }
+                        }
                     }
-                } else if fleck > 1.0 - look.fleck_dark {
-                    c = c.map(|v| v * look.fleck_shade);
+                    Fleck::Dark => {
+                        if let Some(name) = dark_role {
+                            c = shade(palette::lookup(name, &settings.palette), diffuse, lit);
+                        } else {
+                            c = c.map(|v| v * look.fleck_shade);
+                        }
+                    }
+                    Fleck::Base => {}
                 }
                 c
             };
+            let mut ink = rgb.map(to_u8);
+            if let (Some(lighting), Some(reflectance), Some(surface)) =
+                (&settings.lighting, reflectance, surface)
+            {
+                let lobe = highlights_at(
+                    lighting,
+                    |v| projector.rotate(v),
+                    world_point,
+                    normal,
+                    to_camera,
+                    highlight_exponent(surface.roughness),
+                );
+                if lobe.iter().any(|&v| v > 0.0) {
+                    ink = [0, 1, 2].map(|k| {
+                        let diffuse = f64::from(SRGB_TO_LINEAR[ink[k] as usize]) / 65535.0;
+                        linear_to_srgb(diffuse + reflectance[k] * lobe[k])
+                    });
+                }
+            }
+            let specular = surface.map_or([0; 4], |surface| {
+                let grey = 0.04 * 255.0;
+                let mut out = [0; 4];
+                for k in 0..3 {
+                    let mixed = grey + (f64::from(base[k]) - grey) * surface.metallic;
+                    out[k] = to_u8(mixed * (1.0 - surface.roughness));
+                }
+                out[3] = to_u8((1.0 - surface.roughness) * 255.0);
+                out
+            });
+            // A part's entry beats its roles' entries, which beat the global outline.
+            let halo_colour = if is_style { Some(style) } else { halo_bg };
+            let halo = match part_outline.or_else(|| settings.role_outlines.get(role)) {
+                None => halo_colour.map(|c| (c, halo_reach)),
+                Some(None) => None,
+                Some(Some(entry)) => entry
+                    .color
+                    .or(halo_colour)
+                    .map(|c| (c, entry.px.map_or(halo_reach, i64::from))),
+            };
+            let next_role = role_numbers.len() as u32;
+            let role_number = *role_numbers.entry(role).or_insert(next_role);
             let encode = |v: f64| to_u8((v * 0.5 + 0.5) * 255.0);
             splats.push(Splat {
                 normal: match settings.normal_space {
@@ -452,13 +666,16 @@ fn gather(
                 coord: cell.coord,
                 x: kx * s - s / 2,
                 y: ky * s - s / 2,
-                color: palette::quantize(rgb.map(to_u8), &settings.quantize),
+                color: palette::quantize(ink, &settings.quantize),
                 emission: if is_style || role == "emissive" {
                     base
                 } else {
                     [0; 3]
                 },
-                halo: if is_style { Some(style) } else { halo_bg },
+                specular,
+                halo,
+                part: index as u32,
+                role: role_number,
             });
         }
         let n = part.cells.len().max(1) as f64;
@@ -470,18 +687,47 @@ fn gather(
     Ok(parts)
 }
 
+/// Colours the ink pixels that lie within `px` pixels (a square reach) of a visible
+/// pixel of another section that is farther from the camera, so overlapping sections
+/// read apart. `section` is `u32::MAX` where there is no ink.
+fn draw_separation(image: &mut Image, section: &[u32], depth: &[f64], px: u32, color: [u8; 3]) {
+    let (width, height) = (image.width as i64, image.height as i64);
+    let reach = i64::from(px);
+    let mut marked = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) as usize;
+            if section[i] == u32::MAX {
+                continue;
+            }
+            let behind = (y - reach).max(0)..=(y + reach).min(height - 1);
+            let found = behind.into_iter().any(|ny| {
+                ((x - reach).max(0)..=(x + reach).min(width - 1)).any(|nx| {
+                    let j = (ny * width + nx) as usize;
+                    section[j] != u32::MAX && section[j] != section[i] && depth[j] < depth[i]
+                })
+            });
+            if found {
+                marked.push(i);
+            }
+        }
+    }
+    for i in marked {
+        image.rgba[i * 4..i * 4 + 3].copy_from_slice(&color);
+    }
+}
+
 fn raster(
     parts: &[(f64, usize, Vec<Splat>)],
     settings: &RenderSettings,
     depth_range: Option<DepthRange>,
 ) -> Result<Passes, RenderError> {
     let s = i64::from(settings.splat_px);
-    let h = i64::from(settings.halo_px());
     let mut min = [i64::MAX; 2];
     let mut max = [i64::MIN; 2];
     for (_, _, splats) in parts {
         for sp in splats {
-            let halo_pad = if sp.halo.is_some() { h } else { 0 };
+            let halo_pad = sp.halo.map_or(0, |(_, reach)| reach);
             min[0] = min[0].min(sp.x - halo_pad);
             min[1] = min[1].min(sp.y - halo_pad);
             max[0] = max[0].max(sp.x + s + halo_pad);
@@ -495,7 +741,8 @@ fn raster(
             normal: blank.clone(),
             depth: blank.clone(),
             part_id: blank.clone(),
-            emission: blank,
+            emission: blank.clone(),
+            specular: blank,
             origin: [0, 0],
         });
     }
@@ -508,6 +755,12 @@ fn raster(
     let mut depth = Image::new(width, height);
     let mut part_id = Image::new(width, height);
     let mut emission = Image::new(width, height);
+    let mut specular = Image::new(width, height);
+    // Which section and how deep each ink pixel is, for separation lines.
+    let separation = settings.separation.as_ref();
+    let pixels = width as usize * height as usize;
+    let mut section = vec![u32::MAX; if separation.is_some() { pixels } else { 0 }];
+    let mut section_depth = vec![0.0f64; section.len()];
     let DepthRange { far, near } = depth_range.unwrap_or(DepthRange {
         far: 0.0,
         near: 0.0,
@@ -517,12 +770,12 @@ fn raster(
 
     for (_, index, splats) in parts {
         for sp in splats {
-            if let Some(halo) = sp.halo {
+            if let Some((halo, reach)) = sp.halo {
                 image.fill_rect(
-                    sp.x + ox - h,
-                    sp.y + oy - h,
-                    (s + 2 * h) as u32,
-                    (s + 2 * h) as u32,
+                    sp.x + ox - reach,
+                    sp.y + oy - reach,
+                    (s + 2 * reach) as u32,
+                    (s + 2 * reach) as u32,
                     halo,
                 );
             }
@@ -539,6 +792,20 @@ fn raster(
             let grey = (1.0 + t * 254.0 + 0.5).floor().clamp(1.0, 255.0) as u8;
             depth.fill_rect(x, y, w, w, [grey; 3]);
             emission.fill_rect(x, y, w, w, sp.emission);
+            specular.fill_rect_rgba(x, y, w, w, sp.specular);
+            if let Some(separation) = separation {
+                let id = match separation.by {
+                    SeparationBy::Part => sp.part,
+                    SeparationBy::Role => sp.role,
+                };
+                for py in y.max(0)..(y + s).min(i64::from(height)) {
+                    for px in x.max(0)..(x + s).min(i64::from(width)) {
+                        let i = py as usize * width as usize + px as usize;
+                        section[i] = id;
+                        section_depth[i] = sp.depth;
+                    }
+                }
+            }
             let id = *index as u32 + 1;
             part_id.fill_rect(x, y, w, w, [(id & 255) as u8, ((id >> 8) & 255) as u8, 0]);
         }
@@ -556,6 +823,15 @@ fn raster(
             ascii,
         );
     }
+    if let Some(separation) = separation {
+        draw_separation(
+            &mut image,
+            &section,
+            &section_depth,
+            separation.px,
+            separation.color,
+        );
+    }
     // The scene origin projects to unpadded screen position (0, 0). Splats lie within
     // MAX_SCREEN_EXTENT of it and padding is capped, so the offsets fit in i32.
     Ok(Passes {
@@ -564,6 +840,7 @@ fn raster(
         depth,
         part_id,
         emission,
+        specular,
         origin: [ox as i32, oy as i32],
     })
 }
@@ -572,7 +849,7 @@ fn raster(
 mod tests {
     use super::*;
     use crate::scene::build_voxel_scene;
-    use voxelsplat_contract::Scene;
+    use voxelsplat_contract::{MaterialLook, Scene, SectionOutline, Separation};
 
     fn cube_scene() -> Scene {
         serde_json::from_str(include_str!("../../../fixtures/cube.scene.json")).unwrap()
@@ -1070,6 +1347,305 @@ mod tests {
             coverage(frame(&exact, SnapMode::Stable)),
             coverage(frame(&noisy, SnapMode::Stable))
         );
+    }
+
+    fn v15(mut scene: Scene) -> Scene {
+        scene.format_version = "1.5.0".to_owned();
+        scene
+    }
+
+    fn colour_count(image: &Image, rgb: [u8; 3]) -> usize {
+        image
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[3] == 255 && p[..3] == rgb)
+            .count()
+    }
+
+    #[test]
+    fn the_plain_flecks_look_is_todays_speckle_and_seeds_move_it() {
+        let scene = v15(trap_scene());
+        let plain = RenderSettings::default();
+        let draw = |settings: &RenderSettings| {
+            render(&build_voxel_scene(&scene).unwrap(), settings).unwrap()
+        };
+        let mut named = plain.clone();
+        for role in ["ash", "copper", "style"] {
+            named
+                .role_looks
+                .insert(role.to_owned(), "flecks".to_owned());
+        }
+        assert_eq!(draw(&named), draw(&plain));
+        named.looks.insert(
+            "flecks".to_owned(),
+            MaterialLook {
+                seed: 4,
+                ..MaterialLook::default()
+            },
+        );
+        assert_ne!(draw(&named), draw(&plain));
+        named
+            .role_looks
+            .values_mut()
+            .for_each(|v| *v = "none".to_owned());
+        let none = draw(&named);
+        let colours: std::collections::BTreeSet<[u8; 3]> = none
+            .rgba
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        assert!(
+            colours.len()
+                < draw(&plain)
+                    .rgba
+                    .chunks_exact(4)
+                    .map(|p| [p[0], p[1], p[2]])
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+        );
+    }
+
+    #[test]
+    fn looks_stay_fixed_to_the_part_when_it_moves_by_whole_tiles() {
+        let base = v15(trap_scene());
+        let mut settings = RenderSettings::default();
+        for (role, look) in [("ash", "plates"), ("copper", "grain"), ("style", "mottle")] {
+            settings.role_looks.insert(role.to_owned(), look.to_owned());
+        }
+        let draw =
+            |scene: &Scene| render_frame(&build_voxel_scene(scene).unwrap(), &settings).unwrap();
+        let a = draw(&base);
+        for d in [[1.0, 0.0, 0.0], [0.0, -2.0, 0.0]] {
+            let b = draw(&shifted(&base, d));
+            assert_eq!(a.image, b.image, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn a_null_part_outline_removes_that_parts_halo_and_no_other() {
+        let scene = v15(trap_scene());
+        let built = build_voxel_scene(&scene).unwrap();
+        let (base, ram, crest) = ([250, 1, 1], [1, 250, 1], [1, 1, 250]);
+        let mut settings = RenderSettings::default();
+        for (id, color) in [("base", base), ("ram", ram), ("crest", crest)] {
+            settings.part_outlines.insert(
+                id.to_owned(),
+                Some(SectionOutline {
+                    color: Some(color),
+                    px: None,
+                }),
+            );
+        }
+        let all = render_passes(&built, &settings).unwrap();
+        settings.part_outlines.insert("ram".to_owned(), None);
+        let cut = render_passes(&built, &settings).unwrap();
+        assert!(colour_count(&all.color, ram) > 0);
+        assert_eq!(colour_count(&cut.color, ram), 0);
+        // The other parts' halos are all still there (the ram's used to hide some).
+        assert!(colour_count(&cut.color, base) >= colour_count(&all.color, base));
+        assert!(colour_count(&cut.color, crest) >= colour_count(&all.color, crest));
+        assert!(colour_count(&cut.color, base) > 0 && colour_count(&cut.color, crest) > 0);
+    }
+
+    #[test]
+    fn role_outlines_split_a_part_by_role_and_parts_beat_roles() {
+        let mut scene = v15(trap_scene());
+        let mesh = &mut scene.parts[0].mesh;
+        mesh.role_table = vec!["rust".to_owned()];
+        mesh.triangle_roles = vec![0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+        let built = build_voxel_scene(&scene).unwrap();
+        let red = [250, 1, 1];
+        let mut settings = RenderSettings::default();
+        settings.role_outlines.insert(
+            "rust".to_owned(),
+            Some(SectionOutline {
+                color: Some(red),
+                px: None,
+            }),
+        );
+        assert!(colour_count(&render(&built, &settings).unwrap(), red) > 0);
+        settings.part_outlines.insert("base".to_owned(), None);
+        assert_eq!(colour_count(&render(&built, &settings).unwrap(), red), 0);
+    }
+
+    fn two_cubes(shift: f32) -> VoxelScene {
+        let mut scene = v15(cube_scene());
+        let mut other = scene.parts[0].clone();
+        other.id = "near".to_owned();
+        other.transform[3] = shift;
+        scene.parts.push(other);
+        build_voxel_scene(&scene).unwrap()
+    }
+
+    #[test]
+    fn separation_marks_the_nearer_section_where_sections_overlap_only() {
+        let line = [1, 2, 3];
+        let settings = RenderSettings {
+            outline: None,
+            separation: Some(Separation {
+                by: SeparationBy::Part,
+                color: line,
+                px: 1,
+            }),
+            ..RenderSettings::default()
+        };
+        let plain = RenderSettings {
+            separation: None,
+            ..settings.clone()
+        };
+        let touching = two_cubes(0.5);
+        let with = render_passes(&touching, &settings).unwrap();
+        let without = render_passes(&touching, &plain).unwrap();
+        assert!(colour_count(&with.color, line) > 0);
+        assert_eq!(colour_count(&without.color, line), 0);
+        // Only ink changes colour: coverage and the passes stay as they were.
+        assert_eq!(with.part_id, without.part_id);
+        assert_eq!(with.depth, without.depth);
+        for (a, b) in with
+            .color
+            .rgba
+            .chunks_exact(4)
+            .zip(without.color.rgba.chunks_exact(4))
+        {
+            assert_eq!(a[3], b[3]);
+        }
+        // The lines lie on the nearer part's ink next to the farther part's.
+        let id = with.part_id.rgba.chunks_exact(4);
+        for (p, id) in with.color.rgba.chunks_exact(4).zip(id) {
+            if p[..3] == line && p[3] == 255 {
+                assert_eq!(id[3], 255);
+            }
+        }
+        // Far apart, nothing overlaps and nothing is drawn.
+        let apart = two_cubes(20.0);
+        assert_eq!(
+            colour_count(&render_passes(&apart, &settings).unwrap().color, line),
+            0
+        );
+    }
+
+    #[test]
+    fn specular_encodes_colour_and_gloss_from_metallic_and_roughness() {
+        let mut scene = v15(cube_scene());
+        scene.parts[0].role = "copper".to_owned();
+        let built = build_voxel_scene(&scene).unwrap();
+        let copper = [192, 120, 56];
+        let seen = |metallic: f64, roughness: f64| {
+            let mut settings = RenderSettings::default();
+            settings.surfaces.insert(
+                "copper".to_owned(),
+                Surface {
+                    metallic,
+                    roughness,
+                },
+            );
+            let p = render_passes(&built, &settings).unwrap();
+            let ink: Vec<[u8; 4]> = p
+                .specular
+                .rgba
+                .chunks_exact(4)
+                .zip(p.part_id.rgba.chunks_exact(4))
+                .filter(|(_, id)| id[3] == 255)
+                .map(|(s, _)| [s[0], s[1], s[2], s[3]])
+                .collect();
+            assert!(!ink.is_empty());
+            assert!(ink.iter().all(|px| *px == ink[0]));
+            // Nothing outside the ink.
+            assert!(
+                p.specular
+                    .rgba
+                    .chunks_exact(4)
+                    .zip(p.part_id.rgba.chunks_exact(4))
+                    .all(|(s, id)| id[3] == 255 || s == [0; 4])
+            );
+            ink[0]
+        };
+        assert_eq!(seen(0.0, 0.0), [10, 10, 10, 255]);
+        assert_eq!(seen(1.0, 0.0), [copper[0], copper[1], copper[2], 255]);
+        assert_eq!(seen(0.0, 1.0), [0, 0, 0, 0]);
+        assert_eq!(seen(1.0, 1.0), [0, 0, 0, 0]);
+        assert_eq!(seen(1.0, 0.5), [96, 60, 28, 128]);
+        // No surface entry reads as matte.
+        let p = render_passes(&built, &RenderSettings::default()).unwrap();
+        assert!(p.specular.rgba.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn metal_loses_its_diffuse_light_and_gains_a_highlight() {
+        let mut scene = v15(cube_scene());
+        scene.parts[0].role = "copper".to_owned();
+        let built = build_voxel_scene(&scene).unwrap();
+        let lighting = Lighting {
+            lights: vec![Light::Sun {
+                direction: [-0.6, 0.6, -0.5],
+                color: [1.0; 3],
+                strength: 3.0,
+            }],
+            ambient: [0.3; 3],
+            steps: 0,
+        };
+        let draw = |surface: Option<Surface>| {
+            let mut settings = RenderSettings {
+                outline: None,
+                lighting: Some(lighting.clone()),
+                ..RenderSettings::default()
+            };
+            if let Some(surface) = surface {
+                settings.surfaces.insert("copper".to_owned(), surface);
+            }
+            render(&built, &settings).unwrap()
+        };
+        let sum = |i: &Image| -> u64 {
+            i.rgba
+                .chunks_exact(4)
+                .filter(|p| p[3] == 255)
+                .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+                .sum()
+        };
+        let matte = draw(None);
+        // A default surface is matte and changes nothing.
+        assert_eq!(matte, draw(Some(Surface::default())));
+        let metal = draw(Some(Surface {
+            metallic: 1.0,
+            roughness: 1.0,
+        }));
+        assert!(sum(&metal) < sum(&matte) / 4, "no diffuse left");
+        let polished = draw(Some(Surface {
+            metallic: 0.0,
+            roughness: 0.1,
+        }));
+        assert!(sum(&polished) > sum(&matte), "highlights add light");
+    }
+
+    #[test]
+    fn exponents_and_powers_use_basic_operations() {
+        assert_eq!(highlight_exponent(1.0), 2);
+        assert_eq!(highlight_exponent(0.0), 128);
+        assert_eq!(highlight_exponent(0.5), 2 + 32);
+        assert_eq!(power(0.5, 10), 1.0 / 1024.0);
+        assert_eq!(power(3.0, 0), 1.0);
+    }
+
+    #[test]
+    fn every_feature_together_is_the_same_on_every_run() {
+        let scene = v15(trap_scene());
+        let built = build_voxel_scene(&scene).unwrap();
+        let mut settings = RenderSettings::default();
+        settings
+            .role_looks
+            .insert("ash".to_owned(), "plates".to_owned());
+        settings.surfaces.insert(
+            "copper".to_owned(),
+            Surface {
+                metallic: 0.5,
+                roughness: 0.3,
+            },
+        );
+        settings.lighting = Some(Lighting::default());
+        settings.separation = Some(Separation::default());
+        settings.part_outlines.insert("ram".to_owned(), None);
+        let a = render_passes(&built, &settings).unwrap();
+        assert_eq!(a, render_passes(&built, &settings).unwrap());
     }
 
     #[test]

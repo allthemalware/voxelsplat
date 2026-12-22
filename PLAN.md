@@ -104,6 +104,7 @@ No mode promises watertight output without topology prerequisites. The validator
 - [x] Add a palette sub-panel for role colours, with a button that lists the roles still rendering grey.
 - [ ] Add action/NLA selection, diagnostic reports, crop/padding controls, outline colour, and 2D views.
 - [x] Add normal, depth, part_id, emission (unshaded colour for `emissive`/`style` roles, black elsewhere) passes whose encoding is documented and fixture-tested.
+- [x] Add material looks (more speckle patterns and seeds per role), surfaces (metallic and roughness for lighting and a `specular` pass) and per-section outlines with separation lines (format 1.5); the Blender settings for them come later.
 - [ ] Add an approximate Geometry Nodes/GPU preview, clearly labeled as preview-only until parity tests pass.
 - [ ] Add a second reference asset and user documentation/tutorial.
 

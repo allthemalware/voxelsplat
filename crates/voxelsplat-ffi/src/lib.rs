@@ -31,10 +31,10 @@ pub const VS_VALIDATION_ERROR: i32 = 3;
 pub const VS_BUILD_ERROR: i32 = 4;
 pub const VS_RENDER_ERROR: i32 = 5;
 pub const VS_INTERNAL_PANIC: i32 = 99;
-pub const VS_ABI_VERSION: u32 = 3;
-/// Number of images `vs_render_scene_passes` writes: colour, normal, depth, part ID
-/// and emission, in that order.
-pub const VS_PASS_COUNT: usize = 5;
+pub const VS_ABI_VERSION: u32 = 4;
+/// Number of images `vs_render_scene_passes` writes: colour, normal, depth, part ID,
+/// emission and specular, in that order.
+pub const VS_PASS_COUNT: usize = 6;
 
 #[repr(C)]
 #[derive(Debug, Default)]
@@ -294,7 +294,7 @@ pub unsafe extern "C" fn vs_scene_depth_range(
 }
 
 /// Renders every pass of a scene into `VS_PASS_COUNT` Rust-owned images: colour,
-/// normal, depth, part ID and emission, in that order, all of one size and origin.
+/// normal, depth, part ID, emission and specular, in that order, all of one size and origin.
 ///
 /// `depth_range` is null, so depth is normalized over this render's own splats, or
 /// points to two finite doubles `{far, near}` from `vs_scene_depth_range`; depths
@@ -344,6 +344,7 @@ pub unsafe extern "C" fn vs_render_scene_passes(
             passes.depth,
             passes.part_id,
             passes.emission,
+            passes.specular,
         ];
         for (index, image) in images.into_iter().enumerate() {
             // SAFETY: as above.
@@ -568,6 +569,7 @@ mod tests {
                 &expected.depth,
                 &expected.part_id,
                 &expected.emission,
+                &expected.specular,
             ];
             for (image, want) in images.iter_mut().zip(wanted) {
                 assert_eq!((image.width, image.height), (want.width, want.height));

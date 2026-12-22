@@ -29,8 +29,8 @@ typedef struct VsImage {
 } VsImage;
 
 /* vs_render_scene_passes writes this many images, in this order. */
-#define VS_PASS_COUNT 5
-enum { VS_PASS_COLOR = 0, VS_PASS_NORMAL = 1, VS_PASS_DEPTH = 2, VS_PASS_PART_ID = 3, VS_PASS_EMISSION = 4 };
+#define VS_PASS_COUNT 6
+enum { VS_PASS_COLOR = 0, VS_PASS_NORMAL = 1, VS_PASS_DEPTH = 2, VS_PASS_PART_ID = 3, VS_PASS_EMISSION = 4, VS_PASS_SPECULAR = 5 };
 
 typedef struct VsBytes {
     uint8_t *ptr;

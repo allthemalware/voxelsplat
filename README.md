@@ -85,7 +85,7 @@ The Godot project is in [examples/godot_demo](examples/godot_demo/README.md), wi
 The goal is a tool anyone can use to make art in this style, not only for one game. What exists today:
 
 - A **Blender extension** (4.2 or newer): model and animate rigid parts with a few naming conventions, then preview the current frame or export a PNG or sprite sheet.
-- A **deterministic Rust renderer** that writes PNG sprite sheets, metadata and auxiliary maps (normal, depth, part ID, emission). The same input gives the same bytes on every machine and thread count.
+- A **deterministic Rust renderer** that writes PNG sprite sheets, metadata and auxiliary maps (normal, depth, part ID, emission, specular). The same input gives the same bytes on every machine and thread count.
 - A **command-line tool** and a **C interface** around that renderer.
 - A **[web page](https://allthemalware.github.io/voxelsplat/)** that turns an animated glTF, FBX or OBJ model into sprite sheets without Blender. It runs the same renderer, compiled to WebAssembly, entirely in the browser (see [web/README.md](web/README.md)).
 
@@ -119,9 +119,9 @@ and the frame scenes, which the CLI turns into the same sheets byte for byte.
 ```sh
 cargo run -p voxelsplat-cli -- validate fixtures/trap.scene.json
 cargo run -p voxelsplat-cli -- render fixtures/trap.scene.json -o trap.png --scale 4 \
-    --json trap.json --passes trap          # also writes trap_{normal,depth,id,emission}.png
+    --json trap.json --passes trap          # also writes trap_{normal,depth,id,emission,specular}.png
 cargo run -p voxelsplat-cli -- sheet frame1.json frame2.json -o sheet.png --columns 8 \
-    --passes sheet                          # also writes sheet.json and sheet_{normal,depth,id,emission}.png
+    --passes sheet                          # also writes sheet.json and sheet_{normal,depth,id,emission,specular}.png
 cargo run --release -p voxelsplat-cli -- bench fixtures/trap.scene.json
 ```
 
@@ -140,12 +140,26 @@ Auxiliary passes (`render_passes`): `normal` encodes the camera-rotated normal a
 the drawn splats of the render, or of all frames together for `sheet --passes`, so
 a part keeps its grey while others move; `part_id` stores `part_index + 1` in red (low)
 and green (high); `emission` holds the unshaded palette colour of `emissive` and
-`style` splats and is black elsewhere. They are opaque only where an ink splat
-is visible. `"render": {"normal_space": "screen"}` (or **Normal Space: Screen** in
+`style` splats and is black elsewhere; `specular` (scene format 1.5) holds the
+specular colour in RGB and the gloss in alpha, from the `surfaces` of the render
+settings, for a 2D engine's specular slot (Godot's `CanvasTexture`). They are written
+only where an ink splat is visible. `"render": {"normal_space": "screen"}` (or **Normal Space: Screen** in
 Blender) writes the normal pass in screen axes (X right, Y up, Z towards the
 viewer), ready as a normal map for 2D lighting in a game engine; flip green for
 engines that use the DirectX convention. In Blender, **Export Passes** writes the same images beside an exported PNG or
 sprite sheet.
+
+## Looks, surfaces and outlines
+
+Scene format 1.5 adds three opt-in groups of render settings that help a model sit
+with the rest of a game's art; scenes that use none render as before.
+`looks` and `role_looks` give each role a speckle pattern (`flecks`, `none`, `grain`,
+`strata`, `plates`, `mottle`, `hatch` or a `tile` of your own) with its own seed,
+scale and fleck colours. `surfaces` give each role a metalness and roughness for
+the `specular` pass and for highlights under `lighting`. `part_outlines` and
+`role_outlines` choose the halo of each section, and `separation` draws lines where
+one section overlaps another. `fixtures/trap_looks.scene.json` uses all of them;
+`docs/format.md` has the details.
 
 ## Development
 

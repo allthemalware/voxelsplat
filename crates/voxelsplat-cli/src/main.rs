@@ -112,11 +112,12 @@ fn run(args: &[String]) -> Result<(), String> {
                 let passes =
                     render_pass_frames(&scenes, &settings, threads).map_err(|e| e.to_string())?;
                 type Pick = fn(&voxelsplat_core::render::Passes) -> &voxelsplat_core::render::Image;
-                let picks: [(&str, Pick); 4] = [
+                let picks: [(&str, Pick); 5] = [
                     ("normal", |p| &p.normal),
                     ("depth", |p| &p.depth),
                     ("id", |p| &p.part_id),
                     ("emission", |p| &p.emission),
+                    ("specular", |p| &p.specular),
                 ];
                 for (name, pick) in picks {
                     let frames: Vec<Frame> = passes
@@ -198,6 +199,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     ("depth", &passes.depth),
                     ("id", &passes.part_id),
                     ("emission", &passes.emission),
+                    ("specular", &passes.specular),
                 ] {
                     write_png(&format!("{prefix}_{name}.png"), image, scale)?;
                 }

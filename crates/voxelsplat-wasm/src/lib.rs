@@ -25,8 +25,9 @@
 //! - depth range (`vs_scene_depth_range`): `u32` 1 if the scene draws anything (else
 //!   0 and zeros follow), `f64` far, `f64` near.
 //! - render result (`vs_scene_render`): `i32` origin x, `i32` origin y, `u32` width,
-//!   `u32` height, `u32` image count (1, or 5 for colour, normal, depth, part ID and
-//!   emission), then that many tightly packed straight-alpha RGBA images.
+//!   `u32` height, `u32` image count (1, 5 for colour, normal, depth, part ID and
+//!   emission, or 6 with specular added), then that many tightly packed
+//!   straight-alpha RGBA images.
 //! - sheet input (`vs_pack_sheet`): `u32` columns, `u32` frame count, then per frame
 //!   `i32` origin x, `i32` origin y, `u32` width, `u32` height and its RGBA pixels.
 //! - sheet result: `u32` width, `u32` height, `u32` cell width, `u32` cell height,
@@ -409,22 +410,25 @@ impl Engine {
         depth_range(&built.voxels, &built.settings).map_err(|e| e.to_string())
     }
 
-    /// Renders a built scene: the colour image alone, or every pass. `range` gives the
-    /// passes one depth scale across frames; `None` normalizes over this frame.
+    /// Renders a built scene: the colour image alone (`passes` 0), the five passes
+    /// colour, normal, depth, part ID and emission (1), or those and specular (2 or
+    /// more). `range` gives the passes one depth scale across frames; `None`
+    /// normalizes over this frame.
     pub fn render(
         &self,
         handle: u32,
-        passes: bool,
+        passes: u32,
         range: Option<DepthRange>,
     ) -> Result<Vec<u8>, String> {
         let built = self.built(handle)?;
-        let (images, origin) = if passes {
+        let (images, origin) = if passes != 0 {
             let p = render_passes_with_depth(&built.voxels, &built.settings, range)
                 .map_err(|e| e.to_string())?;
-            (
-                vec![p.color, p.normal, p.depth, p.part_id, p.emission],
-                p.origin,
-            )
+            let mut images = vec![p.color, p.normal, p.depth, p.part_id, p.emission];
+            if passes >= 2 {
+                images.push(p.specular);
+            }
+            (images, p.origin)
         } else {
             let frame = render_frame(&built.voxels, &built.settings).map_err(|e| e.to_string())?;
             (vec![frame.image], frame.origin)
@@ -633,8 +637,9 @@ mod exports {
         buffer(ENGINE.with(|e| e.borrow().depth_range_bytes(handle)))
     }
 
-    /// Renders a built scene. `passes` 0 renders colour only; otherwise all five
-    /// images, with one depth scale `far..near` when `use_range` is not 0.
+    /// Renders a built scene. `passes` 0 renders colour only, 1 the five images colour,
+    /// normal, depth, part ID and emission, and 2 those and specular, with one depth
+    /// scale `far..near` when `use_range` is not 0.
     #[unsafe(no_mangle)]
     pub extern "C" fn vs_scene_render(
         handle: u32,
@@ -648,7 +653,7 @@ mod exports {
             set_error("depth range must be finite".to_owned());
             return ptr::null_mut();
         }
-        buffer(ENGINE.with(|e| e.borrow().render(handle, passes != 0, range)))
+        buffer(ENGINE.with(|e| e.borrow().render(handle, passes, range)))
     }
 
     #[unsafe(no_mangle)]
@@ -774,7 +779,7 @@ mod tests {
         let native = build_voxel_scene(&scene).unwrap();
         let settings = scene.render_settings();
         let frame = render_frame(&native, &settings).unwrap();
-        let colour = read_render(&engine.render(built, false, None).unwrap());
+        let colour = read_render(&engine.render(built, 0, None).unwrap());
         assert_eq!(colour.origin, frame.origin);
         assert_eq!(colour.images, vec![frame.image]);
 
@@ -783,7 +788,7 @@ mod tests {
             near: 40.0,
         });
         let p = render_passes_with_depth(&native, &settings, range).unwrap();
-        let passes = read_render(&engine.render(built, true, range).unwrap());
+        let passes = read_render(&engine.render(built, 1, range).unwrap());
         assert_eq!(passes.origin, p.origin);
         assert_eq!(
             passes.images,
@@ -808,7 +813,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            read_render(&engine.render(built, false, None).unwrap()).images,
+            read_render(&engine.render(built, 0, None).unwrap()).images,
             vec![frame.image]
         );
         assert_eq!(engine.cached_voxelizations(), 0);
@@ -827,7 +832,7 @@ mod tests {
                 &scene.render_settings(),
             )
             .unwrap();
-            let got = read_render(&engine.render(built, false, None).unwrap());
+            let got = read_render(&engine.render(built, 0, None).unwrap());
             assert_eq!(
                 (got.origin, &got.images[0]),
                 (expected.origin, &expected.image)
@@ -869,7 +874,7 @@ mod tests {
             .build_scene(&serde_json::to_vec(&scene).unwrap())
             .unwrap_err();
         assert!(too_big.contains("exceeding the limit"), "{too_big}");
-        assert!(engine.render(99, false, None).is_err());
+        assert!(engine.render(99, 0, None).is_err());
         assert!(engine.depth_range(99).is_err());
     }
 
@@ -889,7 +894,7 @@ mod tests {
             &native.render_settings(),
         )
         .unwrap();
-        let got = read_render(&engine.render(built, false, None).unwrap());
+        let got = read_render(&engine.render(built, 0, None).unwrap());
         assert_eq!(
             (got.origin, &got.images[0]),
             (expected.origin, &expected.image)

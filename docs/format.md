@@ -8,7 +8,7 @@ replacement for `.blend` or glTF.
 
 - The file is UTF-8 JSON.
 - `format_version` is a semantic version string. Readers reject an unknown major
-  version and accept any minor version of a known one. Writers emit `1.4.0`.
+  version and accept any minor version of a known one. Writers emit `1.5.0`.
 - Readers ignore fields they do not know, so a file from a newer minor version
   still loads; those fields are dropped, not kept, when a tool rewrites the file.
 - Coordinates are right handed: +X faces forward, +Y faces left, +Z is up.
@@ -141,6 +141,106 @@ auxiliary passes do not change.
 - Determinism: only IEEE binary64 basic operations (no transcendental
   functions or FMA), explicitly ordered iteration, and integer pixel results.
   Output is byte-identical across platforms.
+
+## Looks, surfaces and outlines (1.5.0+)
+
+Three optional groups of `render` fields help models sit with the rest of a game's
+art. They need `format_version` 1.5.0 or later (a scene that sets any of them under
+an older version is rejected), and a scene that sets none renders exactly as under
+1.4.
+
+### Material looks
+
+```json
+"looks": { "iron_plate": {"pattern": "plates", "scale": [4, 4, 4], "seed": 3, "light": 0.08, "dark": 0.2} },
+"role_looks": { "rust": "iron_plate", "bone": "grain" }
+```
+
+`role_looks` names the look each role's flecks follow. A role without an entry
+keeps the `flecks` look driven by `look` (including `look.speckle: gorecraft`).
+A name resolves to an entry of `looks` first, then to a built-in:
+
+| name | flecks |
+| --- | --- |
+| `flecks` | the speckle hash, as before; seed 0 is exactly the plain speckle |
+| `none` | no flecks |
+| `grain` | wood: streaks along `axis`, each `4 * scale[axis]` cells long and broken at hashed offsets |
+| `strata` | stone: layers across `axis`, `scale[axis]` cells thick, each layer light, dark or plain by hash (built-in scale `[1, 1, 2]`) |
+| `plates` | metal: dark seams every `scale` cells on the face's two axes, light rivets where seams cross (built-in scale `[4, 4, 4]`); `light` and `dark` do not apply |
+| `mottle` | cloth or skin: blotches, one hash per block of `scale` cells (built-in scale `[3, 3, 3]`) |
+| `hatch` | diagonal dark lines across each face, `scale[0]` cells apart (built-in scale `[3, 3, 3]`); meant for one-colour styles |
+
+A look has these fields, all optional: `pattern` (a name above or `tile`; `flecks`
+by default), `seed` (u32 mixed into the hash; 0 by default), `scale` (`[u32; 3]`,
+1 to 65536, `[1, 1, 1]`), `axis` (`x`, `y` or `z`; `z`), `light` and `dark` (0 to 1:
+the share of cells that take the light or dark fleck; default `look.fleck_light` and
+`look.fleck_dark`), `light_role` and `dark_role` (draw those flecks in another
+role's palette colour, lit like the rest, instead of a lighter or darker shade of
+the role's own: rust flecks on iron) and, for `pattern: "tile"`, `tile`
+`{"size": [w, h], "values": [...]}` with w x h entries (each side 1 to 64;
+0 base, 1 light, 2 dark) laid on each face along its two part-space axes, `scale`
+cells to a tile entry. A seed moves a pattern's phase (plates, hatch, tile) or
+reseeds its hashes (the rest).
+
+Every pattern is a pure integer function of the part-local cell, a hash of the part
+ID, the look's seed and its fields, so it stays fixed to the part as it moves. The
+face a cell lies on is the axis of its largest normal component (ties go to the
+lowest axis). Validation rejects a `role_looks` entry naming an unknown look, a zero
+or oversized scale, a share outside 0 to 1, and a missing or malformed tile; an
+unknown pattern or axis does not parse. The `style` role keeps its bone and ash
+flecks: its light cells are ash.
+
+### Surfaces
+
+```json
+"surfaces": { "rust": {"metallic": 0.8, "roughness": 0.35}, "bone": {"roughness": 0.9} }
+```
+
+`metallic` (default 0) and `roughness` (default 1, matte), both 0 to 1, by role. They
+write the `specular` pass and, with `lighting` on, shade the splat. Without
+`lighting` only the pass changes.
+
+- `specular` pass: RGB is the specular colour `mix(4% grey, role colour, metallic) *
+  (1 - roughness)` (with 4% grey as byte 10.2) and alpha the gloss
+  `round((1 - roughness) * 255)`. It is the map a 2D engine's specular slot takes, for
+  example Godot's `CanvasTexture.specular_texture`. It is written only where an ink
+  splat is visible, as the other passes; elsewhere, and for matte ink, it is
+  transparent black. Roles without an entry are matte. The CLI writes it as
+  `<prefix>_specular.png`.
+- Lighting: diffuse light is scaled by `1 - metallic`, and each light adds a
+  Blinn-Phong highlight in the specular colour (linear, `mix(0.04, role colour,
+  metallic) * (1 - roughness)`) towards the camera: `color * irradiance * max(0, n . h)^e / pi`
+  with `h` the unit half vector of the light and camera directions (in the view's
+  turned space), and exponent `e = 2 + round((1 - roughness)^2 * 126)`, from 2 to 128,
+  computed by repeated squaring. The highlight is added in linear light, after the
+  flecks, and is not banded by `lighting.steps`. A matte, non-metal surface adds
+  nothing, so it renders as without an entry.
+
+### Section outlines
+
+```json
+"part_outlines": { "blade": {"color": [255, 255, 255], "px": 1}, "base": null },
+"role_outlines": { "style": {"color": [200, 40, 40]} },
+"separation": { "by": "part", "color": [10, 8, 12], "px": 1 }
+```
+
+Every part has a halo from `outline` and `outline_px`. A `part_outlines` entry
+overrides that part's halo: `color` and `px` (1 to 64) are each optional and
+default to the global ones, and `null` removes the halo. A `role_outlines` entry
+does the same for the ink of one role, which splits a part into sections by role.
+A part's entry beats role entries, which beat the global outline. When `outline` is
+`null` an entry still needs a `color` to draw anything. Halos are drawn behind
+their part's ink as before, so a halo between two sections of one part is hidden
+by the ink beside it; that is what `separation` is for.
+
+`separation` (missing or `null` is off) draws lines between overlapping sections:
+`by` (`part` default, or `role`), `color` (default the default outline colour) and
+`px` (1 to 16, default 1). An ink pixel within `px` pixels (a square reach) of a
+visible pixel of a different section that lies behind it (farther from the camera)
+takes `color`, inside the nearer section's ink. Sections that do not overlap on
+screen get no line. Lines are drawn after ASCII texturing. Halo and separation
+pixels stay out of the auxiliary passes, and separation changes only the colour
+image.
 
 ## Compatibility
 

@@ -42,6 +42,49 @@
       "minItems": 3,
       "maxItems": 3
     },
+    "look_def": {
+      "type": "object",
+      "properties": {
+        "pattern": { "enum": ["flecks", "none", "grain", "strata", "plates", "mottle", "hatch", "tile"] },
+        "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "scale": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 65536 },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "axis": { "enum": ["x", "y", "z"] },
+        "light": { "type": "number", "minimum": 0, "maximum": 1 },
+        "dark": { "type": "number", "minimum": 0, "maximum": 1 },
+        "light_role": { "type": "string", "minLength": 1 },
+        "dark_role": { "type": "string", "minLength": 1 },
+        "tile": {
+          "type": "object",
+          "required": ["size", "values"],
+          "properties": {
+            "size": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 1, "maximum": 64 },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "values": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 2 } }
+          }
+        }
+      }
+    },
+    "section_outline": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "color": { "$ref": "#/$defs/rgb" },
+            "px": { "type": "integer", "minimum": 1, "maximum": 64 }
+          }
+        }
+      ]
+    },
     "render": {
       "type": "object",
       "properties": {
@@ -61,6 +104,33 @@
         "quantize": { "type": "array", "items": { "$ref": "#/$defs/rgb" } },
         "snap": { "enum": ["nearest", "stable"] },
         "normal_space": { "enum": ["world", "screen"] },
+        "looks": { "type": "object", "additionalProperties": { "$ref": "#/$defs/look_def" } },
+        "role_looks": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+        "surfaces": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "metallic": { "type": "number", "minimum": 0, "maximum": 1 },
+              "roughness": { "type": "number", "minimum": 0, "maximum": 1 }
+            }
+          }
+        },
+        "part_outlines": { "type": "object", "additionalProperties": { "$ref": "#/$defs/section_outline" } },
+        "role_outlines": { "type": "object", "additionalProperties": { "$ref": "#/$defs/section_outline" } },
+        "separation": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "by": { "enum": ["part", "role"] },
+                "color": { "$ref": "#/$defs/rgb" },
+                "px": { "type": "integer", "minimum": 1, "maximum": 16 }
+              }
+            }
+          ]
+        },
         "lighting": {
           "oneOf": [
             { "type": "null" },
