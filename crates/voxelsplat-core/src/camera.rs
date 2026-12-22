@@ -42,6 +42,25 @@ impl Projector {
         }
     }
 
+    /// Screen axes in rotated space: right, up and towards the viewer, orthonormal and
+    /// right-handed. Right and up follow the projection's screen x and -y.
+    pub fn screen_axes(&self) -> [Vec3; 3] {
+        use std::f64::consts::FRAC_1_SQRT_2;
+        const ISO_UP_XY: f64 = 0.353_553_390_593_273_8; // 1 / (2 sqrt 2)
+        const ISO_UP_Z: f64 = 0.866_025_403_784_438_6; // sqrt 3 / 2
+        let toward = self.to_camera();
+        match self.kind {
+            CameraKind::Iso => [
+                [FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.0],
+                [-ISO_UP_XY, ISO_UP_XY, ISO_UP_Z],
+                toward,
+            ],
+            CameraKind::Side => [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], toward],
+            CameraKind::Front => [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], toward],
+            CameraKind::Top => [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], toward],
+        }
+    }
+
     /// Larger depth means nearer the camera.
     pub fn depth(&self, p: Vec3) -> f64 {
         let c = self.to_camera();
@@ -113,6 +132,50 @@ mod tests {
             32,
         );
         assert_eq!(one.rotate([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn screen_axes_are_orthonormal_and_follow_the_projection() {
+        use crate::linalg::dot;
+        for kind in [
+            CameraKind::Iso,
+            CameraKind::Side,
+            CameraKind::Front,
+            CameraKind::Top,
+        ] {
+            let p = Projector::new(
+                Camera {
+                    kind,
+                    rotation_steps: 0,
+                },
+                32,
+            );
+            let [right, up, toward] = p.screen_axes();
+            for (a, b, want) in [
+                (right, right, 1.0),
+                (up, up, 1.0),
+                (toward, toward, 1.0),
+                (right, up, 0.0),
+                (right, toward, 0.0),
+                (up, toward, 0.0),
+            ] {
+                assert!((dot(a, b) - want).abs() < 1e-12, "{kind:?}");
+            }
+            let cross = [
+                right[1] * up[2] - right[2] * up[1],
+                right[2] * up[0] - right[0] * up[2],
+                right[0] * up[1] - right[1] * up[0],
+            ];
+            assert!(
+                (dot(cross, toward) - 1.0).abs() < 1e-12,
+                "{kind:?} is right-handed"
+            );
+            // Moving along right moves right on screen, along up moves up (screen y falls).
+            let (x0, y0) = p.project([0.0; 3]);
+            let (x1, _) = p.project(right);
+            let (_, y2) = p.project(up);
+            assert!(x1 > x0 && y2 < y0, "{kind:?}");
+        }
     }
 
     #[test]

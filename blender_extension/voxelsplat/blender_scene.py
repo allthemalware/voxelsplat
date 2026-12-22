@@ -3,8 +3,12 @@
 import math
 
 import bpy
+import mathutils
 
-from .contract import build_contract, palette_from_entries, stable_id, triangle_role_fields, unknown_roles
+from .contract import (
+    ASCII_RAMPS, ascii_ramp_problem, build_contract, palette_from_entries, stable_id, triangle_role_fields,
+    unknown_roles,
+)
 
 
 def collection_objects(collection):
@@ -101,6 +105,38 @@ def inspect_collection(collection, view_layer=None, palette=None):
     return objects, errors, warnings
 
 
+MAX_LIGHTS = 16
+
+
+def scene_lights(view_layer):
+    """Visible lights as contract lights, sorted by name; returns (lights, errors, warnings).
+
+    Suns keep their strength (W/m²); other lights become points of power / 4π (W/sr).
+    Spot cones and area shapes are not modelled.
+    """
+    lights, errors, warnings = [], [], []
+    visible = sorted((obj for obj in view_layer.objects
+                      if obj.type == "LIGHT" and obj.visible_get(view_layer=view_layer)),
+                     key=lambda obj: obj.name)
+    for obj in visible:
+        data = obj.data
+        colour = [float(c) for c in data.color]
+        if data.type == "SUN":
+            axis = obj.matrix_world.to_3x3() @ mathutils.Vector((0.0, 0.0, -1.0))
+            lights.append({"kind": "sun", "direction": [float(v) for v in axis],
+                           "color": colour, "strength": float(data.energy)})
+        else:
+            if data.type in {"SPOT", "AREA"}:
+                warnings.append(f"{obj.name}: {data.type.lower()} lights are treated as point lights")
+            lights.append({"kind": "point", "position": [float(v) for v in obj.matrix_world.translation],
+                           "color": colour, "strength": float(data.energy) / (4.0 * math.pi)})
+    if len(lights) > MAX_LIGHTS:
+        errors.append(f"{len(lights)} visible lights; Scene Lights takes at most {MAX_LIGHTS}")
+    if not lights:
+        warnings.append("Scene Lights is on but no light is visible; only the ambient light shades")
+    return lights, errors, warnings
+
+
 def _matrix_row_major(matrix):
     return [float(matrix[row][column]) for row in range(4) for column in range(4)]
 
@@ -159,6 +195,31 @@ def build_collection_contract(collection, settings, scene=None, view_layer=None)
         "outline": [16, 14, 20] if settings.outline else None,
         "snap": settings.snap,
     }
+    if settings.outline_px:
+        render["outline_px"] = settings.outline_px
+    if settings.normal_space != "world":
+        render["normal_space"] = settings.normal_space
+    if settings.use_lights:
+        lights, light_errors, light_warnings = scene_lights(view_layer)
+        errors.extend(light_errors)
+        warnings.extend(light_warnings)
+        render["lighting"] = {"lights": lights, "ambient": [float(settings.light_ambient)] * 3,
+                              "steps": settings.light_steps}
+    if settings.ascii:
+        if settings.ascii_ramp == "custom":
+            chars = settings.ascii_custom
+            problem = ascii_ramp_problem(chars)
+            if problem:
+                errors.append(problem)
+        else:
+            chars = next(ramp for key, _, ramp in ASCII_RAMPS if key == settings.ascii_ramp)
+        render["ascii"] = {
+            "cell_splats": settings.ascii_cell_splats,
+            "chars": chars,
+            "background": settings.ascii_background,
+            "background_shade": settings.ascii_background_shade,
+            "dither": settings.ascii_dither,
+        }
     if palette:
         render["palette"] = palette
     if errors:

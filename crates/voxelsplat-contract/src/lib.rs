@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub const FORMAT_VERSION: &str = "1.3.0";
+pub const FORMAT_VERSION: &str = "1.4.0";
 pub const SUPPORTED_MAJOR: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,6 +90,18 @@ pub enum SpeckleMode {
     Gorecraft,
 }
 
+/// Axes of the normal pass (1.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalSpace {
+    /// World axes (X, Y, Z up) turned with the view by `camera.rotation_steps`.
+    #[default]
+    World,
+    /// Screen axes: X right, Y up, Z towards the viewer, as game engines expect of a
+    /// sprite's normal map (OpenGL convention; flip green for DirectX).
+    Screen,
+}
+
 /// How projected splat positions snap to the splat grid (1.3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,14 +152,127 @@ pub struct RenderSettings {
     /// Side length of a splat; projected positions snap to this grid.
     pub splat_px: u32,
     pub padding_px: u32,
-    /// Halo colour drawn 3x the splat size behind each part's splats; `null` disables halos.
+    /// Halo colour drawn behind each part's splats; `null` disables halos.
     pub outline: Option<[u8; 3]>,
+    /// How far, in pixels, a halo reaches past each splat's edges (1 to 64). Missing
+    /// means one splat (`splat_px`); fewer pixels than that draw a thinner outline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline_px: Option<u32>,
     /// Role colour overrides; roles missing here fall back to the built-in palette.
     pub palette: BTreeMap<String, [u8; 3]>,
     /// Final ink colours snap to the nearest entry (squared RGB distance, first wins ties); empty disables.
     pub quantize: Vec<[u8; 3]>,
     pub look: Look,
     pub snap: SnapMode,
+    /// Redraws each part's ink as characters; missing or `null` leaves it as splats.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ascii: Option<Ascii>,
+    /// Axes the normal pass is written in.
+    #[serde(skip_serializing_if = "is_default_normal_space")]
+    pub normal_space: NormalSpace,
+    /// Shades splats from scene lights; missing or `null` keeps the fixed top, left and
+    /// right face shades of `look`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<Lighting>,
+}
+
+fn is_default_normal_space(space: &NormalSpace) -> bool {
+    *space == NormalSpace::World
+}
+
+/// Most lights a scene may have.
+pub const MAX_LIGHTS: usize = 16;
+
+/// Diffuse lighting in world space (Blender units, Z up). A splat's colour is its
+/// role colour times `ambient + sum(color * irradiance * max(0, n . l) / pi)` per
+/// channel, as Blender shades a Lambert surface, with `n` the cell normal in world
+/// space and `l` the direction towards the light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lighting {
+    pub lights: Vec<Light>,
+    /// Light reaching every face, per channel (0 to 16).
+    pub ambient: [f64; 3],
+    /// Rounds each channel's light to multiples of `1 / steps` for banded, stylised
+    /// shading (0 to 64; 0 keeps it smooth).
+    pub steps: u32,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self {
+            lights: Vec::new(),
+            ambient: [0.15; 3],
+            steps: 0,
+        }
+    }
+}
+
+fn white() -> [f64; 3] {
+    [1.0; 3]
+}
+
+/// A light. `strength` is irradiance in W/m² for a sun, as Blender's sun strength,
+/// and radiant intensity in W/sr for a point (Blender's power divided by 4 pi), whose
+/// irradiance falls off as `strength / distance²`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Light {
+    Sun {
+        /// The way the light travels (a sun at noon points down, `[0, 0, -1]`).
+        direction: [f64; 3],
+        #[serde(default = "white")]
+        color: [f64; 3],
+        strength: f64,
+    },
+    Point {
+        position: [f64; 3],
+        #[serde(default = "white")]
+        color: [f64; 3],
+        strength: f64,
+    },
+}
+
+/// Default character ramp, darkest first.
+pub const ASCII_DEFAULT_CHARS: &str = " .:-=+*#%@";
+
+/// ASCII texturing: the ink is cut into square cells and each cell is redrawn as one
+/// character from `chars`, picked by the cell's average brightness and drawn in its
+/// average colour. Halos and the silhouette are kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ascii {
+    /// Side of a character cell in splats (1 to 64); cells line up with the splat grid
+    /// at the scene origin.
+    pub cell_splats: u32,
+    /// Ramp of 2 to 256 characters, darkest first. Allowed: printable ASCII,
+    /// U+00A0..=U+00FF, box drawing and block elements (U+2500..=U+259F) and braille
+    /// (U+2800..=U+28FF).
+    pub chars: String,
+    /// Fill each cell's ink behind the character with its colour times
+    /// `background_shade`; otherwise ink between strokes is transparent.
+    pub background: bool,
+    /// 0 to 1.
+    pub background_shade: f64,
+    /// Ordered (4x4 Bayer) dithering of the ramp index, fixed to the cell grid.
+    pub dither: bool,
+}
+
+impl Default for Ascii {
+    fn default() -> Self {
+        Self {
+            cell_splats: 4,
+            chars: ASCII_DEFAULT_CHARS.to_owned(),
+            background: false,
+            background_shade: 0.35,
+            dither: false,
+        }
+    }
+}
+
+/// Whether the renderer has a glyph for `c` in an ASCII ramp.
+pub fn ascii_char_supported(c: char) -> bool {
+    matches!(c as u32, 0x20..=0x7E | 0xA0..=0xFF | 0x2500..=0x259F | 0x2800..=0x28FF)
 }
 
 impl Default for RenderSettings {
@@ -158,10 +283,14 @@ impl Default for RenderSettings {
             splat_px: 2,
             padding_px: 2,
             outline: Some([16, 14, 20]),
+            outline_px: None,
             palette: BTreeMap::new(),
             quantize: Vec::new(),
             look: Look::default(),
             snap: SnapMode::Stable,
+            ascii: None,
+            lighting: None,
+            normal_space: NormalSpace::World,
         }
     }
 }
@@ -324,6 +453,11 @@ pub const MAX_TILE_PX: u32 = 4096;
 pub const MAX_PADDING_PX: u32 = 4096;
 
 impl RenderSettings {
+    /// Pixels a halo reaches past each splat's edges.
+    pub fn halo_px(&self) -> u32 {
+        self.outline_px.unwrap_or(self.splat_px)
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.tile_px == 0 || self.tile_px > MAX_TILE_PX {
             return Err(ValidationError::InvalidRenderSetting("tile_px"));
@@ -333,6 +467,57 @@ impl RenderSettings {
         }
         if self.splat_px == 0 || self.splat_px > 64 {
             return Err(ValidationError::InvalidRenderSetting("splat_px"));
+        }
+        if matches!(self.outline_px, Some(px) if px == 0 || px > 64) {
+            return Err(ValidationError::InvalidRenderSetting("outline_px"));
+        }
+        if let Some(lighting) = &self.lighting {
+            let colour_ok =
+                |c: &[f64; 3]| c.iter().all(|v| v.is_finite() && (0.0..=16.0).contains(v));
+            if lighting.lights.len() > MAX_LIGHTS {
+                return Err(ValidationError::InvalidRenderSetting("lighting.lights"));
+            }
+            if !colour_ok(&lighting.ambient) {
+                return Err(ValidationError::InvalidRenderSetting("lighting.ambient"));
+            }
+            if lighting.steps > 64 {
+                return Err(ValidationError::InvalidRenderSetting("lighting.steps"));
+            }
+            for light in &lighting.lights {
+                let (vector, color, strength, is_sun) = match light {
+                    Light::Sun {
+                        direction,
+                        color,
+                        strength,
+                    } => (direction, color, strength, true),
+                    Light::Point {
+                        position,
+                        color,
+                        strength,
+                    } => (position, color, strength, false),
+                };
+                let length = vector.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if !length.is_finite() || (is_sun && length < 1e-9) {
+                    return Err(ValidationError::InvalidRenderSetting("lighting.lights"));
+                }
+                if !colour_ok(color) || !strength.is_finite() || *strength < 0.0 {
+                    return Err(ValidationError::InvalidRenderSetting("lighting.lights"));
+                }
+            }
+        }
+        if let Some(ascii) = &self.ascii {
+            if ascii.cell_splats == 0 || ascii.cell_splats > 64 {
+                return Err(ValidationError::InvalidRenderSetting("ascii.cell_splats"));
+            }
+            let count = ascii.chars.chars().count();
+            if !(2..=256).contains(&count) || !ascii.chars.chars().all(ascii_char_supported) {
+                return Err(ValidationError::InvalidRenderSetting("ascii.chars"));
+            }
+            if !(0.0..=1.0).contains(&ascii.background_shade) {
+                return Err(ValidationError::InvalidRenderSetting(
+                    "ascii.background_shade",
+                ));
+            }
         }
         let look = &self.look;
         for (name, value) in [
@@ -574,6 +759,98 @@ mod tests {
                 },
                 "padding_px",
             ),
+            (
+                RenderSettings {
+                    ascii: Some(Ascii {
+                        cell_splats: 0,
+                        ..Ascii::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "ascii.cell_splats",
+            ),
+            (
+                RenderSettings {
+                    ascii: Some(Ascii {
+                        chars: "#".to_owned(),
+                        ..Ascii::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "ascii.chars",
+            ),
+            (
+                RenderSettings {
+                    ascii: Some(Ascii {
+                        chars: " ｦｧ".to_owned(),
+                        ..Ascii::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "ascii.chars",
+            ),
+            (
+                RenderSettings {
+                    ascii: Some(Ascii {
+                        background_shade: f64::NAN,
+                        ..Ascii::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "ascii.background_shade",
+            ),
+            (
+                RenderSettings {
+                    lighting: Some(Lighting {
+                        lights: vec![Light::Sun {
+                            direction: [0.0; 3],
+                            color: [1.0; 3],
+                            strength: 1.0,
+                        }],
+                        ..Lighting::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "lighting.lights",
+            ),
+            (
+                RenderSettings {
+                    lighting: Some(Lighting {
+                        lights: vec![Light::Point {
+                            position: [0.0; 3],
+                            color: [1.0; 3],
+                            strength: -1.0,
+                        }],
+                        ..Lighting::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "lighting.lights",
+            ),
+            (
+                RenderSettings {
+                    lighting: Some(Lighting {
+                        steps: 65,
+                        ..Lighting::default()
+                    }),
+                    ..RenderSettings::default()
+                },
+                "lighting.steps",
+            ),
+            (
+                RenderSettings {
+                    outline_px: Some(0),
+                    ..RenderSettings::default()
+                },
+                "outline_px",
+            ),
+            (
+                RenderSettings {
+                    outline_px: Some(65),
+                    ..RenderSettings::default()
+                },
+                "outline_px",
+            ),
         ] {
             scene.render = Some(settings);
             assert_eq!(
@@ -592,6 +869,50 @@ mod tests {
         assert_eq!(settings.camera.rotation_steps, 0);
         assert_eq!(settings.splat_px, 2);
         assert_eq!(settings.outline, None);
+        assert_eq!((settings.outline_px, settings.halo_px()), (None, 2));
+        // Left out when missing, so scenes without it serialize as before.
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("outline_px")
+        );
+        assert_eq!(settings.ascii, None);
+        assert!(!serde_json::to_string(&settings).unwrap().contains("ascii"));
+        let ascii: RenderSettings =
+            serde_json::from_str(r#"{"ascii":{"cell_splats":1,"background":true}}"#).unwrap();
+        let ascii = ascii.ascii.unwrap();
+        assert_eq!((ascii.cell_splats, ascii.background), (1, true));
+        assert_eq!(ascii.chars, ASCII_DEFAULT_CHARS);
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("lighting")
+        );
+        assert_eq!(settings.normal_space, NormalSpace::World);
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("normal_space")
+        );
+        let screen: RenderSettings = serde_json::from_str(r#"{"normal_space":"screen"}"#).unwrap();
+        assert_eq!(screen.normal_space, NormalSpace::Screen);
+        let lit: RenderSettings = serde_json::from_str(
+            r#"{"lighting":{"lights":[{"kind":"sun","direction":[0,0,-1],"strength":3},
+                {"kind":"point","position":[1,2,3],"color":[1,0.5,0],"strength":10}]}}"#,
+        )
+        .unwrap();
+        let lit = lit.lighting.unwrap();
+        assert_eq!((lit.ambient, lit.steps), ([0.15; 3], 0));
+        assert_eq!(
+            lit.lights[0],
+            Light::Sun {
+                direction: [0.0, 0.0, -1.0],
+                color: [1.0; 3],
+                strength: 3.0
+            }
+        );
+        let thin: RenderSettings = serde_json::from_str(r#"{"outline_px":1}"#).unwrap();
+        assert_eq!(thin.halo_px(), 1);
         assert_eq!(settings.look, Look::default());
         assert_eq!(settings.snap, SnapMode::Stable);
 

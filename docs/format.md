@@ -8,7 +8,7 @@ replacement for `.blend` or glTF.
 
 - The file is UTF-8 JSON.
 - `format_version` is a semantic version string. Readers reject an unknown major
-  version and accept any minor version of a known one. Writers emit `1.3.0`.
+  version and accept any minor version of a known one. Writers emit `1.4.0`.
 - Readers ignore fields they do not know, so a file from a newer minor version
   still loads; those fields are dropped, not kept, when a tool rewrites the file.
 - Coordinates are right handed: +X faces forward, +Y faces left, +Z is up.
@@ -59,7 +59,9 @@ The optional `render` object configures the CPU reference renderer. Missing
 fields take defaults: `camera` `{kind: iso|side|front|top, rotation_steps}`,
 `tile_px` 32 (1 to 4096), `splat_px` 2 (1 to 64), `padding_px` 2 (0 to 4096),
 `outline` `[16,14,20]` (`null`
-disables halos), `palette` role-colour overrides, `quantize` (list of RGB
+disables halos), `outline_px` (1.4; how far a halo reaches past each splat, 1 to 64;
+missing means one splat, so fewer pixels than `splat_px` give a thin outline),
+`palette` role-colour overrides, `quantize` (list of RGB
 colours; ink snaps to the nearest by squared RGB distance, first entry wins
 ties, empty disables), and `look` shade/fleck
 constants. `look.speckle` selects the speckle hash: `fnv` (default; FNV-1a over
@@ -67,6 +69,42 @@ part ID, cell and seed) or `gorecraft`, which reproduces the speckle of
 Gorecraft, the game this look comes from, over the cell x, y, z and the part's index in the
 `parts` array (the seed and part ID are ignored, so reordering parts changes
 flecks). Both are covered by test vectors.
+
+`normal_space` (1.4; `world` default or `screen`) sets the axes of the normal
+pass. `world` keeps world X, Y and Z (up) turned with the view by
+`rotation_steps`. `screen` uses the camera's screen axes: X right, Y up and Z
+towards the viewer, the OpenGL convention game engines expect of a sprite's
+normal map (flip green for DirectX). For the iso camera right is
+`(1, 1, 0)/√2`, up `(-1, 1, 2√1.5)/(2√2)` and towards the viewer
+`(√0.375, -√0.375, 0.5)`, all in the turned space.
+
+`lighting` (1.4; missing or `null` keeps the fixed face shades of `look`) shades
+splats from up to 16 lights in world space: `lights` (each `{"kind": "sun",
+"direction"}` with the way the light travels, or `{"kind": "point", "position"}`,
+plus `color` (default white) and `strength`: W/m² for a sun as Blender's sun
+strength, W/sr for a point, Blender's power over 4π, falling off as
+`strength / distance²`), `ambient` (`[0.15, 0.15, 0.15]`, 0 to 16 per channel)
+and `steps` (0; 1 to 64 rounds each channel's light to multiples of `1/steps`).
+Each splat's role colour is multiplied per channel by `ambient + Σ color ·
+irradiance · max(0, n·l) / π`, where `n` is the cell's world normal and `l` the
+direction towards the light, so a white sun of strength π lights a face it meets
+head-on at full colour. Lights stay fixed in the world as `rotation_steps` turns
+the view.
+
+`ascii` (1.4; missing or `null` is off) redraws each part's ink as characters:
+`cell_splats` (4; side of a square character cell in splats, 1 to 64), `chars`
+(`" .:-=+*#%@"`; a ramp of 2 to 256 characters, darkest first, from printable
+ASCII, U+00A0 to U+00FF, box drawing and block elements U+2500 to U+259F, and
+braille U+2800 to U+28FF), `background` (false), `background_shade` (0.35, 0 to 1)
+and `dither` (false). Cells start on the splat grid through the scene origin, so
+they stay put across frames. Each cell's ink pixels are averaged; the Rec.601
+luminance `(r*77 + g*150 + b*29) >> 8` picks ramp index `(luma*n + 127) / 255`
+(n is the ramp length minus one), or with `dither` the luminance scaled to the
+ramp plus a 4x4 Bayer offset, rounded half to even. The character's 8x8 bitmap,
+scaled so a pixel is set when at least half of it is covered, is drawn in the
+cell's average colour; the cell's other ink pixels become the colour times
+`background_shade` with `background`, or transparent without. Halo pixels and the
+auxiliary passes do not change.
 
 - Matrices are row-major and act on column vectors; translation is in elements
   3, 7 and 11. Mesh vertices are part-local; the part's world matrix is the

@@ -2,6 +2,7 @@
 
 use voxelsplat_contract::Grid;
 
+pub mod ascii;
 pub mod batch;
 pub mod camera;
 pub mod linalg;

@@ -3,7 +3,7 @@
 //! Only IEEE basic operations are used, and every ordering is fully specified,
 //! so output is byte-identical across platforms and thread counts.
 
-use voxelsplat_contract::{RenderSettings, SnapMode, SpeckleMode};
+use voxelsplat_contract::{Light, Lighting, NormalSpace, RenderSettings, SnapMode, SpeckleMode};
 
 use crate::{
     GridCoord,
@@ -185,8 +185,94 @@ pub struct Passes {
     pub origin: [i32; 2],
 }
 
-fn shade(color: [u8; 3], factor: f64) -> [f64; 3] {
-    color.map(|c| f64::from(c) * factor)
+/// Linear light of each sRGB byte, times 65535, rounded. A fixed table keeps scene
+/// lighting byte-identical on every platform, which `powf` does not promise.
+const SRGB_TO_LINEAR: [u16; 256] = [
+    0, 20, 40, 60, 80, 99, 119, 139, 159, 179, 199, 219, 241, 264, 288, 313, 340, 367, 396, 427,
+    458, 491, 526, 562, 599, 637, 677, 718, 761, 805, 851, 898, 947, 997, 1048, 1101, 1156, 1212,
+    1270, 1330, 1391, 1453, 1517, 1583, 1651, 1720, 1790, 1863, 1937, 2013, 2090, 2170, 2250, 2333,
+    2418, 2504, 2592, 2681, 2773, 2866, 2961, 3058, 3157, 3258, 3360, 3464, 3570, 3678, 3788, 3900,
+    4014, 4129, 4247, 4366, 4488, 4611, 4736, 4864, 4993, 5124, 5257, 5392, 5530, 5669, 5810, 5953,
+    6099, 6246, 6395, 6547, 6700, 6856, 7014, 7174, 7335, 7500, 7666, 7834, 8004, 8177, 8352, 8528,
+    8708, 8889, 9072, 9258, 9445, 9635, 9828, 10022, 10219, 10417, 10619, 10822, 11028, 11235,
+    11446, 11658, 11873, 12090, 12309, 12530, 12754, 12980, 13209, 13440, 13673, 13909, 14146,
+    14387, 14629, 14874, 15122, 15371, 15623, 15878, 16135, 16394, 16656, 16920, 17187, 17456,
+    17727, 18001, 18277, 18556, 18837, 19121, 19407, 19696, 19987, 20281, 20577, 20876, 21177,
+    21481, 21787, 22096, 22407, 22721, 23038, 23357, 23678, 24002, 24329, 24658, 24990, 25325,
+    25662, 26001, 26344, 26688, 27036, 27386, 27739, 28094, 28452, 28813, 29176, 29542, 29911,
+    30282, 30656, 31033, 31412, 31794, 32179, 32567, 32957, 33350, 33745, 34143, 34544, 34948,
+    35355, 35764, 36176, 36591, 37008, 37429, 37852, 38278, 38706, 39138, 39572, 40009, 40449,
+    40891, 41337, 41785, 42236, 42690, 43147, 43606, 44069, 44534, 45002, 45473, 45947, 46423,
+    46903, 47385, 47871, 48359, 48850, 49344, 49841, 50341, 50844, 51349, 51858, 52369, 52884,
+    53401, 53921, 54445, 54971, 55500, 56032, 56567, 57105, 57646, 58190, 58737, 59287, 59840,
+    60396, 60955, 61517, 62082, 62650, 63221, 63795, 64372, 64952, 65535,
+];
+
+/// The sRGB byte whose linear light is nearest `linear` (1.0 = white); values above
+/// white clip.
+fn linear_to_srgb(linear: f64) -> u8 {
+    let target = linear * 65535.0;
+    // Count the midpoints between neighbouring table entries that lie below the target.
+    let (mut low, mut high) = (0usize, 255usize);
+    while low < high {
+        let mid = (low + high) / 2;
+        let midpoint = (f64::from(SRGB_TO_LINEAR[mid]) + f64::from(SRGB_TO_LINEAR[mid + 1])) / 2.0;
+        if target > midpoint {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low as u8
+}
+
+/// Scales a role colour by a light factor. Face shading scales the sRGB values, as it
+/// always has; scene lighting (`linear`) scales linear light, as Blender does, so bright
+/// light whitens a colour instead of shifting its hue.
+fn shade(color: [u8; 3], factor: [f64; 3], linear: bool) -> [f64; 3] {
+    [0, 1, 2].map(|k| {
+        if linear {
+            let light = f64::from(SRGB_TO_LINEAR[color[k] as usize]) / 65535.0;
+            f64::from(linear_to_srgb(light * factor[k]))
+        } else {
+            f64::from(color[k]) * factor[k]
+        }
+    })
+}
+
+/// Light reaching a point with world normal `normal`, per channel; see [`Lighting`].
+fn light_at(lighting: &Lighting, point: Vec3, normal: Vec3) -> [f64; 3] {
+    let mut total = lighting.ambient;
+    for light in &lighting.lights {
+        let (towards, irradiance, color) = match light {
+            Light::Sun {
+                direction,
+                color,
+                strength,
+            } => (direction.map(|v| -v), *strength, color),
+            Light::Point {
+                position,
+                color,
+                strength,
+            } => {
+                let offset = [0, 1, 2].map(|k| position[k] - point[k]);
+                let distance_sq = dot(offset, offset).max(1e-6);
+                (offset, strength / distance_sq, color)
+            }
+        };
+        let Some(towards) = crate::linalg::normalize(towards) else {
+            continue;
+        };
+        let cosine = dot(normal, towards).max(0.0);
+        for k in 0..3 {
+            total[k] += color[k] * irradiance * cosine / std::f64::consts::PI;
+        }
+    }
+    if lighting.steps > 0 {
+        let steps = f64::from(lighting.steps);
+        total = total.map(|v| (v * steps).round() / steps);
+    }
+    total
 }
 
 fn to_u8(v: f64) -> u8 {
@@ -277,6 +363,8 @@ fn gather(
     let ash = palette::lookup("ash", &settings.palette);
     let style = palette::lookup("style", &settings.palette);
     let halo_bg = settings.outline;
+    let lit = settings.lighting.is_some();
+    let screen = projector.screen_axes();
 
     // (part depth, index, splats)
     let mut parts: Vec<(f64, usize, Vec<Splat>)> = Vec::new();
@@ -295,11 +383,14 @@ fn gather(
                 origin[1] + (f64::from(cell.coord.y) + 0.5) * size,
                 origin[2] + (f64::from(cell.coord.z) + 0.5) * size,
             ];
-            let center = projector.rotate(part.world.point(local));
-            let mut normal: Vec3 = projector.rotate(part.world.direction(cell.normal));
+            let world_point = part.world.point(local);
+            let mut world_normal = part.world.direction(cell.normal);
+            let center = projector.rotate(world_point);
+            let mut normal: Vec3 = projector.rotate(world_normal);
             let mut facing = dot(normal, to_camera);
             if cell.two_sided && facing < 0.0 {
                 normal = normal.map(|v| -v);
+                world_normal = world_normal.map(|v| -v);
                 facing = -facing;
             }
             for k in 0..3 {
@@ -318,22 +409,30 @@ fn gather(
             let kx = snap(sx / s as f64, settings.snap) as i64;
             let ky = snap(sy / s as f64, settings.snap) as i64;
 
-            let class = projector.shade_class(normal);
-            let factor = match class {
-                1 => look.left_shade,
-                2 => look.right_shade,
-                _ => 1.0,
+            let factor = match &settings.lighting {
+                Some(lighting) => light_at(lighting, world_point, world_normal),
+                None => {
+                    [match projector.shade_class(normal) {
+                        1 => look.left_shade,
+                        2 => look.right_shade,
+                        _ => 1.0,
+                    }; 3]
+                }
             };
             let fleck = f64::from(match look.speckle {
                 SpeckleMode::Fnv => speckle(&part.id, cell.coord, seed),
                 SpeckleMode::Gorecraft => speckle_gorecraft(cell.coord, index as u32),
             });
             let rgb = if is_style {
-                shade(if fleck < look.fleck_light { ash } else { bone }, factor)
+                shade(
+                    if fleck < look.fleck_light { ash } else { bone },
+                    factor,
+                    lit,
+                )
             } else {
-                let mut c = shade(base, factor);
+                let mut c = shade(base, factor, lit);
                 if fleck < look.fleck_light {
-                    let b = shade(bone, factor);
+                    let b = shade(bone, factor, lit);
                     for k in 0..3 {
                         c[k] += (b[k] - c[k]) * look.fleck_blend;
                     }
@@ -344,7 +443,11 @@ fn gather(
             };
             let encode = |v: f64| to_u8((v * 0.5 + 0.5) * 255.0);
             splats.push(Splat {
-                normal: normal.map(encode),
+                normal: match settings.normal_space {
+                    NormalSpace::World => normal,
+                    NormalSpace::Screen => screen.map(|axis| dot(normal, axis)),
+                }
+                .map(encode),
                 depth: projector.depth(center),
                 coord: cell.coord,
                 x: kx * s - s / 2,
@@ -373,11 +476,12 @@ fn raster(
     depth_range: Option<DepthRange>,
 ) -> Result<Passes, RenderError> {
     let s = i64::from(settings.splat_px);
+    let h = i64::from(settings.halo_px());
     let mut min = [i64::MAX; 2];
     let mut max = [i64::MIN; 2];
     for (_, _, splats) in parts {
         for sp in splats {
-            let halo_pad = if sp.halo.is_some() { s } else { 0 };
+            let halo_pad = if sp.halo.is_some() { h } else { 0 };
             min[0] = min[0].min(sp.x - halo_pad);
             min[1] = min[1].min(sp.y - halo_pad);
             max[0] = max[0].max(sp.x + s + halo_pad);
@@ -415,10 +519,10 @@ fn raster(
         for sp in splats {
             if let Some(halo) = sp.halo {
                 image.fill_rect(
-                    sp.x + ox - s,
-                    sp.y + oy - s,
-                    (3 * s) as u32,
-                    (3 * s) as u32,
+                    sp.x + ox - h,
+                    sp.y + oy - h,
+                    (s + 2 * h) as u32,
+                    (s + 2 * h) as u32,
                     halo,
                 );
             }
@@ -438,6 +542,19 @@ fn raster(
             let id = *index as u32 + 1;
             part_id.fill_rect(x, y, w, w, [(id & 255) as u8, ((id >> 8) & 255) as u8, 0]);
         }
+    }
+    if let Some(ascii) = &settings.ascii {
+        // Ink is where a splat is visible; cells start at the splat grid through the
+        // scene origin, so they keep their place from frame to frame.
+        let ink: Vec<bool> = part_id.rgba.chunks_exact(4).map(|p| p[3] == 255).collect();
+        let anchor = [ox - s / 2, oy - s / 2];
+        crate::ascii::apply(
+            &mut image,
+            &ink,
+            anchor,
+            ascii.cell_splats * settings.splat_px,
+            ascii,
+        );
     }
     // The scene origin projects to unpadded screen position (0, 0). Splats lie within
     // MAX_SCREEN_EXTENT of it and padding is capped, so the offsets fit in i32.
@@ -496,6 +613,212 @@ mod tests {
             (depths.iter().min(), depths.iter().max()),
             (Some(&1), Some(&255))
         );
+    }
+
+    #[test]
+    fn outline_px_sets_how_far_halos_reach() {
+        let scene = build_voxel_scene(&cube_scene()).unwrap();
+        let with = |splat_px, outline_px| {
+            let settings = RenderSettings {
+                splat_px,
+                outline_px,
+                ..RenderSettings::default()
+            };
+            render_passes(&scene, &settings).unwrap()
+        };
+        // One splat is the default reach.
+        assert_eq!(with(3, Some(3)), with(3, None));
+
+        let (wide, thin) = (with(3, None), with(3, Some(1)));
+        // The halo reaches 2 fewer pixels on every side, so the crop shrinks by 4 and
+        // the origin moves 2 up and left; the ink is the same.
+        assert_eq!(
+            (thin.color.width + 4, thin.color.height + 4),
+            (wide.color.width, wide.color.height)
+        );
+        assert_eq!(thin.origin.map(|v| v + 2), wide.origin);
+        let ink = |p: &Passes, dx: u32| {
+            p.part_id
+                .rgba
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, c)| c[3] == 255)
+                .map(|(i, _)| {
+                    let (x, y) = (i as u32 % p.color.width, i as u32 / p.color.width);
+                    (x + dx, y + dx)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ink(&thin, 2), ink(&wide, 0));
+        let opaque = |p: &Passes| p.color.rgba.chunks_exact(4).filter(|c| c[3] == 255).count();
+        assert!(opaque(&thin) < opaque(&wide));
+    }
+
+    #[test]
+    fn ascii_redraws_ink_only_and_keeps_the_passes() {
+        use voxelsplat_contract::Ascii;
+        let scene = build_voxel_scene(&cube_scene()).unwrap();
+        let plain = render_passes(&scene, &RenderSettings::default()).unwrap();
+        for background in [false, true] {
+            let settings = RenderSettings {
+                ascii: Some(Ascii {
+                    cell_splats: 2,
+                    background,
+                    ..Ascii::default()
+                }),
+                ..RenderSettings::default()
+            };
+            let text = render_passes(&scene, &settings).unwrap();
+            assert_eq!(text.origin, plain.origin);
+            assert_eq!(
+                (&text.normal, &text.depth, &text.part_id),
+                (&plain.normal, &plain.depth, &plain.part_id)
+            );
+            assert_ne!(text.color, plain.color);
+            let pixels = plain
+                .color
+                .rgba
+                .chunks_exact(4)
+                .zip(text.color.rgba.chunks_exact(4));
+            for ((before, after), id) in pixels.zip(plain.part_id.rgba.chunks_exact(4)) {
+                if id[3] != 255 {
+                    assert_eq!(before, after, "halo and empty pixels stay");
+                } else if background {
+                    assert_eq!(after[3], 255, "a background keeps the silhouette solid");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn white_ambient_light_matches_unshaded_faces() {
+        let scene = build_voxel_scene(&cube_scene()).unwrap();
+        let flat = RenderSettings {
+            look: voxelsplat_contract::Look {
+                left_shade: 1.0,
+                right_shade: 1.0,
+                ..Default::default()
+            },
+            ..RenderSettings::default()
+        };
+        let lit = RenderSettings {
+            lighting: Some(Lighting {
+                lights: Vec::new(),
+                ambient: [1.0; 3],
+                steps: 0,
+            }),
+            ..RenderSettings::default()
+        };
+        assert_eq!(
+            render(&scene, &lit).unwrap(),
+            render(&scene, &flat).unwrap()
+        );
+        // A sun from straight above lights the cube unevenly, unlike the ambient light.
+        let sun = RenderSettings {
+            lighting: Some(Lighting {
+                lights: vec![Light::Sun {
+                    direction: [0.0, 0.0, -1.0],
+                    color: [1.0; 3],
+                    strength: std::f64::consts::PI,
+                }],
+                ambient: [0.0; 3],
+                steps: 0,
+            }),
+            ..RenderSettings::default()
+        };
+        assert_ne!(render(&scene, &sun).unwrap(), render(&scene, &lit).unwrap());
+    }
+
+    #[test]
+    fn screen_normals_face_the_viewer_and_only_change_the_normal_pass() {
+        let scene = build_voxel_scene(&cube_scene()).unwrap();
+        let world = render_passes(&scene, &RenderSettings::default()).unwrap();
+        let settings = RenderSettings {
+            normal_space: NormalSpace::Screen,
+            ..RenderSettings::default()
+        };
+        let screen = render_passes(&scene, &settings).unwrap();
+        assert_eq!(
+            (&screen.color, &screen.depth, &screen.part_id),
+            (&world.color, &world.depth, &world.part_id)
+        );
+        assert_ne!(screen.normal, world.normal);
+        let visible: Vec<&[u8]> = screen
+            .normal
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[3] == 255)
+            .collect();
+        // Every visible face points towards the viewer, so blue is above the middle.
+        assert!(visible.iter().all(|p| p[2] > 128));
+        // The iso camera's top faces (world +Z) lean up the screen: (0, 0.866, 0.5).
+        assert!(visible.contains(&&[128u8, 238, 191, 255][..]));
+    }
+
+    #[test]
+    fn linear_light_round_trips_and_clips() {
+        for byte in 0..=255u8 {
+            let light = f64::from(SRGB_TO_LINEAR[byte as usize]) / 65535.0;
+            assert_eq!(linear_to_srgb(light), byte);
+            assert_eq!(shade([byte; 3], [1.0; 3], true), [f64::from(byte); 3]);
+        }
+        assert_eq!(linear_to_srgb(0.0), 0);
+        assert_eq!(linear_to_srgb(7.0), 255);
+        // Half the light of white is mid-grey 188 in sRGB, not 128.
+        assert_eq!(linear_to_srgb(0.5), 188);
+        // Strong light keeps orange orange until the red channel clips.
+        let [r, g, b] = shade([220, 135, 41], [1.2; 3], true);
+        assert!(
+            r > 230.0 && g > 145.0 && b >= 45.0 && g < 160.0,
+            "{r} {g} {b}"
+        );
+    }
+
+    #[test]
+    fn light_follows_lambert_and_inverse_square() {
+        use std::f64::consts::PI;
+        let up = [0.0, 0.0, 1.0];
+        let none = Lighting {
+            lights: Vec::new(),
+            ambient: [0.0; 3],
+            steps: 0,
+        };
+        let sun = |direction, strength| Lighting {
+            lights: vec![Light::Sun {
+                direction,
+                color: [1.0, 0.5, 0.0],
+                strength,
+            }],
+            ..none.clone()
+        };
+        // Strength pi head-on gives a factor of 1, scaled by the light's colour.
+        assert_eq!(
+            light_at(&sun([0.0, 0.0, -1.0], PI), [0.0; 3], up),
+            [1.0, 0.5, 0.0]
+        );
+        // Behind the face: nothing. At 60 degrees: half.
+        assert_eq!(light_at(&sun([0.0, 0.0, 1.0], PI), [0.0; 3], up), [0.0; 3]);
+        let tilted = light_at(&sun([0.0, -(3f64.sqrt()) / 2.0, -0.5], PI), [0.0; 3], up);
+        assert!((tilted[0] - 0.5).abs() < 1e-12, "{tilted:?}");
+        // A point light twice as far gives a quarter.
+        let point = |z| Lighting {
+            lights: vec![Light::Point {
+                position: [0.0, 0.0, z],
+                color: [1.0; 3],
+                strength: PI,
+            }],
+            ..none.clone()
+        };
+        let near = light_at(&point(1.0), [0.0; 3], up)[0];
+        let far = light_at(&point(2.0), [0.0; 3], up)[0];
+        assert!((near - 1.0).abs() < 1e-12 && (far - 0.25).abs() < 1e-12);
+        // Steps round to bands; ambient adds everywhere.
+        let banded = Lighting {
+            steps: 4,
+            ambient: [0.1; 3],
+            ..sun([0.0, 0.0, -1.0], PI * 0.33)
+        };
+        assert_eq!(light_at(&banded, [0.0; 3], up), [0.5, 0.25, 0.0]);
     }
 
     #[test]

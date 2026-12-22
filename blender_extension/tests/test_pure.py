@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from voxelsplat.contract import (
-    BUILTIN_ROLES, build_contract, palette_from_entries, stable_id, triangle_role_fields, unknown_roles,
+    ASCII_RAMPS, ascii_ramp_problem, BUILTIN_ROLES, build_contract, palette_from_entries, stable_id, triangle_role_fields, unknown_roles,
     validate_contract,
 )
 from voxelsplat.sprite import assemble_sprite_sheet
@@ -23,7 +23,7 @@ class ContractTests(unittest.TestCase):
             "mesh": {"positions": [0, 0, 0], "triangles": []},
         }
         contract = build_contract({"origin": [0, 0, 0], "voxel_size": 0.25, "seed": 2}, "surface", [part])
-        self.assertEqual(contract["format_version"], "1.3.0")
+        self.assertEqual(contract["format_version"], "1.4.0")
         self.assertEqual(validate_contract(contract), [])
 
     def test_maps_material_roles_with_first_appearance_table(self):
@@ -75,6 +75,20 @@ class ContractTests(unittest.TestCase):
         })
         self.assertTrue(any("Duplicate part ID" in error for error in errors))
         self.assertTrue(any("positions" in error for error in errors))
+
+
+class AsciiRampTests(unittest.TestCase):
+    def test_presets_are_drawable_and_start_dark(self):
+        keys = [key for key, _, _ in ASCII_RAMPS]
+        self.assertEqual(len(keys), len(set(keys)))
+        for key, _, chars in ASCII_RAMPS:
+            self.assertIsNone(ascii_ramp_problem(chars), key)
+            self.assertEqual(chars[0], " ", f"{key} should start with its darkest, empty character")
+
+    def test_custom_ramps_are_checked(self):
+        self.assertIsNone(ascii_ramp_problem("01"))
+        self.assertIn("2 to 256", ascii_ramp_problem("#"))
+        self.assertIn("'ｦ'", ascii_ramp_problem(" ｦ#"))
 
 
 class SpriteTests(unittest.TestCase):

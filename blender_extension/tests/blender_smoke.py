@@ -1,6 +1,7 @@
 """Headless integration smoke test; run with Blender's bundled Python."""
 
 import json
+import math
 import struct
 import os
 import sys
@@ -47,7 +48,10 @@ def main():
     settings = type("Settings", (), {
         "grid_origin": (0.0, 0.0, 0.0), "voxel_size": 0.25, "seed": 1,
         "topology_mode": "surface", "camera_kind": "iso", "rotation_steps": 0,
-        "splat_px": 2, "outline": True, "snap": "stable",
+        "splat_px": 2, "outline": True, "outline_px": 0, "snap": "stable",
+        "ascii": False, "ascii_cell_splats": 1, "ascii_ramp": "custom", "ascii_custom": " #",
+        "ascii_background": True, "ascii_background_shade": 0.5, "ascii_dither": False,
+        "use_lights": False, "light_ambient": 0.15, "light_steps": 0, "normal_space": "world",
     })()
     bpy.context.view_layer.update()
     objects, errors, warnings = inspect_collection(collection, bpy.context.view_layer)
@@ -56,6 +60,35 @@ def main():
     contract, errors, warnings = build_collection_contract(collection, settings)
     assert not errors, errors
     assert len(contract["parts"]) == 2
+    assert "outline_px" not in contract["render"], "0 leaves the reach at one splat"
+    settings.outline_px = 1
+    thin, errors, _ = build_collection_contract(collection, settings)
+    assert not errors and thin["render"]["outline_px"] == 1
+    native = load_native()
+    wide_w, wide_h, _ = native.render_rgba(json.dumps(contract))
+    thin_w, thin_h, _ = native.render_rgba(json.dumps(thin))
+    assert (thin_w + 2, thin_h + 2) == (wide_w, wide_h), "a 1 px outline reaches 1 px less each side"
+    settings.outline_px = 0
+    assert "ascii" not in contract["render"]
+    settings.ascii = True
+    text, errors, _ = build_collection_contract(collection, settings)
+    assert not errors and text["render"]["ascii"]["chars"] == " #", errors
+    text_w, text_h, text_rgba = native.render_rgba(json.dumps(text))
+    _, _, plain_rgba = native.render_rgba(json.dumps(contract))
+    assert (text_w, text_h) == (wide_w, wide_h) and text_rgba != plain_rgba, "ASCII redraws the ink in place"
+    settings.ascii_custom = " \uff66"
+    _, errors, _ = build_collection_contract(collection, settings)
+    assert any("without a glyph" in error for error in errors), errors
+    settings.ascii = False
+    check_lights(collection, settings, contract, native)
+    assert "normal_space" not in contract["render"]
+    settings.normal_space = "screen"
+    screen, errors, _ = build_collection_contract(collection, settings)
+    assert not errors and screen["render"]["normal_space"] == "screen"
+    normals = native.render_passes(json.dumps(screen))["normal"][2]
+    assert all(normals[i + 2] > 128 for i in range(0, len(normals), 4) if normals[i + 3] == 255), \
+        "screen normals of visible faces point towards the viewer"
+    settings.normal_space = "world"
     assert contract["parts"][0]["role"] == "ash"
     assert contract["parts"][1]["role"] == "ash"
     assert contract["parts"][1]["parent_id"] == "smoke_base"
@@ -189,6 +222,42 @@ def check_operator(collection):
     finally:
         voxelsplat.unregister()
     print("PASS sprite sheet operator and preview image")
+
+
+def check_lights(collection, settings, plain, native):
+    """Scene Lights sends visible lights in world space and changes the shading."""
+    assert "lighting" not in plain["render"]
+    sun = bpy.data.objects.new("Smoke Sun", bpy.data.lights.new("Smoke Sun", "SUN"))
+    lamp = bpy.data.objects.new("Smoke Lamp", bpy.data.lights.new("Smoke Lamp", "POINT"))
+    bpy.context.scene.collection.objects.link(sun)
+    bpy.context.scene.collection.objects.link(lamp)
+    others = [obj for obj in bpy.context.view_layer.objects if obj.type == "LIGHT" and obj not in (sun, lamp)]
+    for obj in others:
+        obj.hide_set(True)  # hidden lights are left out
+    try:
+        sun.data.energy, sun.data.color = 3.0, (1.0, 0.5, 0.25)
+        sun.rotation_euler = (math.radians(90), 0.0, 0.0)  # pointing along +Y
+        lamp.data.energy, lamp.location = 400.0, (1.0, 2.0, 3.0)
+        bpy.context.view_layer.update()
+        settings.use_lights = True
+        lit, errors, _ = build_collection_contract(collection, settings)
+        assert not errors, errors
+        lights = lit["render"]["lighting"]["lights"]
+        assert [light["kind"] for light in lights] == ["point", "sun"], "sorted by object name"
+        point, sun_light = lights
+        assert all(abs(a - b) < 1e-6 for a, b in zip(sun_light["direction"], (0.0, 1.0, 0.0))), sun_light
+        assert sun_light["strength"] == 3.0 and abs(sun_light["color"][1] - 0.5) < 1e-6
+        assert point["position"] == [1.0, 2.0, 3.0] and abs(point["strength"] - 400.0 / (4 * math.pi)) < 1e-9
+        _, _, lit_rgba = native.render_rgba(json.dumps(lit))
+        _, _, plain_rgba = native.render_rgba(json.dumps(plain))
+        assert lit_rgba != plain_rgba, "lights change the shading"
+    finally:
+        settings.use_lights = False
+        for obj in others:
+            obj.hide_set(False)
+        bpy.data.objects.remove(sun)
+        bpy.data.objects.remove(lamp)
+    print("PASS scene lights")
 
 
 def png_size(path):

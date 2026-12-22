@@ -9,7 +9,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from bpy.types import Operator, Panel, PropertyGroup, UIList
 
 from .blender_scene import build_collection_contract, collection_roles, inspect_collection, settings_palette
-from .contract import unknown_roles
+from .contract import ASCII_RAMPS, unknown_roles
 from .native import load_native
 from .sprite import assemble_sprite_sheet, encode_png, sidecar_json
 
@@ -62,6 +62,49 @@ class VoxelSplatSettings(PropertyGroup):
     rotation_steps: IntProperty(name="Rotation Steps", default=0, min=0, max=255)
     splat_px: IntProperty(name="Splat Pixels", default=2, min=1, max=64)
     outline: BoolProperty(name="Outline", default=True)
+    outline_px: IntProperty(
+        name="Outline Pixels", default=0, min=0, max=64,
+        description="How far the outline reaches past each splat, in pixels; 0 matches the splat "
+                    "size, and fewer pixels than a splat give a thin outline")
+    use_lights: BoolProperty(
+        name="Scene Lights", default=False,
+        description="Shade splats from the scene's visible lights instead of the fixed top, left and "
+                    "right face shades")
+    light_ambient: FloatProperty(
+        name="Ambient", default=0.15, min=0.0, max=16.0,
+        description="Light every face gets, even facing away from all lights")
+    light_steps: IntProperty(
+        name="Light Steps", default=0, min=0, max=64,
+        description="Round the light into this many bands per unit for a stylised look; 0 keeps it smooth")
+    ascii: BoolProperty(
+        name="ASCII", default=False,
+        description="Redraw the ink as characters, one per square cell, picked by brightness")
+    ascii_cell_splats: IntProperty(
+        name="Character Size", default=4, min=1, max=64,
+        description="Side of one character's square cell, in splats; 1 is one character per splat")
+    ascii_ramp: EnumProperty(
+        name="Characters",
+        items=[(key, label, chars) for key, label, chars in ASCII_RAMPS]
+        + [("custom", "Custom", "Type your own ramp, darkest first")],
+        default="ascii")
+    ascii_custom: StringProperty(
+        name="Custom Ramp", default=" .:-=+*#%@",
+        description="Characters darkest first; printable ASCII, Latin-1, box drawing, blocks and braille")
+    ascii_background: BoolProperty(
+        name="Background", default=False,
+        description="Fill each cell behind its character with a darker shade of its colour; "
+                    "otherwise the gaps between strokes are transparent")
+    ascii_background_shade: FloatProperty(
+        name="Background Shade", default=0.35, min=0.0, max=1.0,
+        description="Brightness of the background relative to the character colour")
+    ascii_dither: BoolProperty(
+        name="Dither", default=False, description="Ordered dithering to smooth bands of one character")
+    normal_space: EnumProperty(name="Normal Space", items=[
+        ("world", "World", "World axes turned with the view, as before"),
+        ("screen", "Screen",
+         "X right, Y up, Z towards the viewer: a normal map for 2D lighting in game engines "
+         "(OpenGL convention; flip green for DirectX)"),
+    ], default="world")
     export_passes: BoolProperty(
         name="Export Passes", default=False,
         description="Also write normal, depth, part ID and emission images beside each exported PNG "
@@ -457,6 +500,28 @@ class VOXELSPLAT_PT_panel(Panel):
         layout.prop(settings, "rotation_steps")
         layout.prop(settings, "splat_px")
         layout.prop(settings, "outline")
+        row = layout.row()
+        row.active = settings.outline
+        row.prop(settings, "outline_px")
+        box = layout.box()
+        box.prop(settings, "use_lights")
+        column = box.column()
+        column.active = settings.use_lights
+        column.prop(settings, "light_ambient")
+        column.prop(settings, "light_steps")
+        box = layout.box()
+        box.prop(settings, "ascii")
+        column = box.column()
+        column.active = settings.ascii
+        column.prop(settings, "ascii_cell_splats")
+        column.prop(settings, "ascii_ramp")
+        if settings.ascii_ramp == "custom":
+            column.prop(settings, "ascii_custom")
+        column.prop(settings, "ascii_background")
+        row = column.row()
+        row.active = settings.ascii_background
+        row.prop(settings, "ascii_background_shade")
+        column.prop(settings, "ascii_dither")
         layout.prop(settings, "snap")
         row = layout.row(align=True)
         row.operator("voxelsplat.validate")
@@ -464,6 +529,9 @@ class VOXELSPLAT_PT_panel(Panel):
         layout.operator("voxelsplat.export_png")
         layout.operator("voxelsplat.export_sprite_sheet")
         layout.prop(settings, "export_passes")
+        row = layout.row()
+        row.active = settings.export_passes
+        row.prop(settings, "normal_space")
         image = getattr(context.scene, "voxelsplat_preview_image", None)
         if image:
             layout.template_ID(context.scene, "voxelsplat_preview_image", open="image.open")

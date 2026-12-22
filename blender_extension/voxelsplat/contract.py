@@ -3,7 +3,7 @@
 import math
 import re
 
-FORMAT_VERSION = "1.3.0"
+FORMAT_VERSION = "1.4.0"
 TOPOLOGY_MODES = {"surface", "solid_required", "solid_fallback"}
 # Roles with a built-in colour in the renderer (crates/voxelsplat-core/src/palette.rs).
 # Any other role name renders grey unless the render palette gives it a colour.
@@ -11,6 +11,35 @@ BUILTIN_ROLES = frozenset({
     "bone", "ash", "rust", "pitch", "copper", "frost", "spark", "blood",
     "candle_amber", "moss_green", "water_blue", "emissive", "style",
 })
+
+# ASCII texturing ramps, darkest first: (identifier, label, characters).
+ASCII_RAMPS = (
+    ("ascii", "ASCII (10)", " .:-=+*#%@"),
+    ("ascii_long", "ASCII (long 70)",
+     " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"),
+    ("blocks_shade", "Gradient blocks (shade)", " \u2591\u2592\u2593\u2588"),
+    ("blocks_eighth", "Gradient blocks (1/8)", " \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"),
+    ("braille", "Braille dots", " \u2801\u2803\u2807\u280f\u281f\u283f\u28bf\u28ff"),
+    ("hex", "Hexadecimal", " 0123456789ABCDEF"),
+    ("numeric", "Numeric", " 1234567890"),
+    ("binary", "Binary", " 01"),
+)
+
+
+def ascii_char_supported(char):
+    """Whether the renderer has a glyph for this ramp character."""
+    code = ord(char)
+    return 0x20 <= code <= 0x7E or 0xA0 <= code <= 0xFF or 0x2500 <= code <= 0x259F or 0x2800 <= code <= 0x28FF
+
+
+def ascii_ramp_problem(chars):
+    """Why a custom ramp cannot be used, or None."""
+    if not 2 <= len(chars) <= 256:
+        return "ASCII ramp needs 2 to 256 characters"
+    bad = sorted({c for c in chars if not ascii_char_supported(c)})
+    if bad:
+        return "ASCII ramp has characters without a glyph: " + " ".join(repr(c) for c in bad)
+    return None
 
 
 def unknown_roles(roles, palette=None):
@@ -151,7 +180,7 @@ def validate_contract(contract):
 
 
 def build_contract(grid, topology_mode, parts, render=None):
-    """Build and validate a JSON-compatible 1.3.0 contract from plain data."""
+    """Build and validate a JSON-compatible 1.4.0 contract from plain data."""
     contract = {
         "format_version": FORMAT_VERSION,
         "grid": {

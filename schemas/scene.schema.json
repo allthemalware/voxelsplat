@@ -30,6 +30,12 @@
     }
   },
   "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
     "rgb": {
       "type": "array",
       "items": { "type": "integer", "minimum": 0, "maximum": 255 },
@@ -50,9 +56,66 @@
         "splat_px": { "type": "integer", "minimum": 1, "maximum": 64 },
         "padding_px": { "type": "integer", "minimum": 0, "maximum": 4096 },
         "outline": { "oneOf": [{ "$ref": "#/$defs/rgb" }, { "type": "null" }] },
+        "outline_px": { "type": "integer", "minimum": 1, "maximum": 64 },
         "palette": { "type": "object", "additionalProperties": { "$ref": "#/$defs/rgb" } },
         "quantize": { "type": "array", "items": { "$ref": "#/$defs/rgb" } },
         "snap": { "enum": ["nearest", "stable"] },
+        "normal_space": { "enum": ["world", "screen"] },
+        "lighting": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "lights": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "required": ["kind", "direction", "strength"],
+                        "properties": {
+                          "kind": { "const": "sun" },
+                          "direction": { "$ref": "#/$defs/vec3" },
+                          "color": { "$ref": "#/$defs/vec3" },
+                          "strength": { "type": "number", "minimum": 0 }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "required": ["kind", "position", "strength"],
+                        "properties": {
+                          "kind": { "const": "point" },
+                          "position": { "$ref": "#/$defs/vec3" },
+                          "color": { "$ref": "#/$defs/vec3" },
+                          "strength": { "type": "number", "minimum": 0 }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "ambient": { "$ref": "#/$defs/vec3" },
+                "steps": { "type": "integer", "minimum": 0, "maximum": 64 }
+              }
+            }
+          ]
+        },
+        "ascii": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "cell_splats": { "type": "integer", "minimum": 1, "maximum": 64 },
+                "chars": { "type": "string", "minLength": 2 },
+                "background": { "type": "boolean" },
+                "background_shade": { "type": "number", "minimum": 0, "maximum": 1 },
+                "dither": { "type": "boolean" }
+              }
+            }
+          ]
+        },
         "look": {
           "type": "object",
           "properties": {

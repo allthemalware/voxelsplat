@@ -45,7 +45,19 @@ blender --background --factory-startup --python-exit-code 1 --python blender_ext
    outline, and snap. **Snap: Stable**, the default, suits animation: halves always
    round the same way, so parts moved by whole splats shift exactly, rotation noise
    cannot flip splats, and there is no seam through the scene origin. **Nearest**
-   is the original rounding rule.
+   is the original rounding rule. **Outline Pixels** sets how far the outline
+   reaches past each splat; 0 matches the splat size, and fewer pixels than a splat
+   give a thin outline.
+   **Scene Lights** shades the splats from the scene's visible lights (suns as
+   suns; point, spot and area lights as points) instead of the fixed top, left and
+   right shades, with **Ambient** light on every face and **Light Steps** to band
+   the light for a stylised look. Lighting works in linear light, as Blender does.
+   **ASCII** redraws the ink as characters, one per square cell of **Character
+   Size** splats (1 is one character per splat), picked by brightness from a ramp
+   of **Characters** (or a **Custom** ramp, darkest first) and drawn in the cell's
+   colour. **Background** fills each cell behind its character with a darker shade
+   of that colour; without it the gaps between strokes are transparent. **Dither**
+   smooths bands of one character. Outlines and the silhouette stay as they are.
    The **Palette** sub-panel sets role colours: each entry maps a role name to a
    colour and overrides the built-in colour of that role. **Add Grey Roles** adds
    an entry for every role in the collection that has no colour yet.
@@ -68,7 +80,9 @@ images beside an exported PNG or sprite sheet, named like `sheet_normal.png`,
 `sheet_depth.png`, `sheet_id.png` and `sheet_emission.png` (the same names as the
 command-line tool). Pass sheets line up with the colour sheet and use its
 sidecar. A sheet's depth uses one scale for all its frames, so a part keeps its
-grey while others move.
+grey while others move. **Normal Space: Screen** writes the normal images in
+screen axes (X right, Y up, Z towards the viewer), the normal map a game engine's
+2D lighting expects; flip green for engines using the DirectX convention.
 
 Sprite sheet export shows a progress bar and status-bar text, and Esc cancels
 it. The Image Editor shows the preview in the same colours as the exported PNGs,
