@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FRAMES = 192            # one walk east under the lamp at 24 fps
+FRAMES = 238            # one walk east and back at 24 fps: 2 crossings of 7 loops of 17 frames
 CROP = "270x180+50+110"  # the lamp's pool, the pillars and the Fox's path in the 480 x 320 view
 ZOOM = 2
 BACKGROUND = "#74868b"
@@ -37,8 +37,8 @@ def magick(*arguments):
 
 def main():
     output = Path(sys.argv[1]).resolve()
-    if not (HERE / ".godot").exists():
-        godot("--headless", "--import")
+    # Running a project does not re-import changed sprites, so import first.
+    godot("--headless", "--import")
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
         for name, user_arguments, _ in PANELS:

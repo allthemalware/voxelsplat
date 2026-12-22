@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import bpy
+from mathutils import Matrix
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -218,7 +219,8 @@ def main():
         fox_collection.objects.link(obj)
     fox_demo.set_action(rig, "Walk")
     for heading, turn in (("east", 0.0), ("west", math.pi)):
-        rig.rotation_euler.z = turn
+        # The glTF importer gives the rig quaternion rotation, so turn its matrix.
+        rig.matrix_world = Matrix.Rotation(turn, 4, "Z")
         export(fox_collection, out / f"fox_walk_{heading}.png", fox_demo.COLOURS)
 
     scene.frame_start = scene.frame_end = 0

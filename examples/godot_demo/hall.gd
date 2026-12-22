@@ -15,9 +15,12 @@ const SHADOW := preload("res://shadow.gdshader")
 const TILE_PX := 32.0                   # VoxelSplat's tile_px, the default
 const LEVEL_M := 0.816496580927726      # sqrt(2 / 3): the iso camera's height scale
 const PIXELS_PER_TILE := 22.627416997969522  # TILE_PX / sqrt(2), along any screen axis
-const WALK_SPEED := 0.875               # tiles a second: the paws' stride per loop
 const PATH_Y := 2.5                     # the Fox walks east and back along this line
 const PATH_X := Vector2(4.0, 11.0)
+# Loops of the walk in one crossing: 7 tiles in 7 loops of 17 frames is 1.41 tiles a
+# second, about the speed the paws on the floor slide back at in the walk, so they stay
+# planted. A whole number keeps a round trip seamless when it repeats.
+const LOOPS_PER_CROSSING := 7
 const LAMP := Vector3(7.5, 2.5, 2.5)    # the spotlight, z tiles above the floor
 const POOL_RADIUS := 4.5                # its pool of light on the floor, in tiles
 const SPILL_RADIUS := 5.0               # how far it reaches upright faces, in tiles
@@ -176,12 +179,17 @@ func lamp_light(radius: float, squash: float, drop: float, energy: float) -> Poi
 	return light
 
 
+## Seconds to walk from one end of the path to the other.
+func crossing() -> float:
+	return LOOPS_PER_CROSSING * fox_east.hframes / fps
+
+
 func _process(delta: float) -> void:
 	clock += delta
-	var crossing := (PATH_X.y - PATH_X.x) / WALK_SPEED
-	var leg := fmod(clock, 2.0 * crossing)
-	var east := leg < crossing
-	var x := PATH_X.x + WALK_SPEED * (leg if east else 2.0 * crossing - leg)
+	var time := crossing()
+	var leg := fmod(clock, 2.0 * time)
+	var east := leg < time
+	var x := PATH_X.x + (PATH_X.y - PATH_X.x) * (leg if east else 2.0 * time - leg) / time
 	var fox := fox_east if east else fox_west
 	fox_east.visible = east
 	fox_west.visible = not east

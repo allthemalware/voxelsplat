@@ -55,8 +55,9 @@ channel flipped as well.
   draws it with `shadow.gdshader`, which takes away the lamp's light and leaves the
   ambient light. Pillars taller than the lamp cast shadows out of the light; the Fox's
   shadow, from an ellipsoid the size of its body, shortens as it walks under the lamp.
-- **Walking.** The Fox moves 0.875 tiles a second, its paws' stride over one loop of the
-  walk, so its feet do not slide.
+- **Walking.** The Fox moves at 1.41 tiles a second, about the speed its paws on the
+  floor slide back at in the walk, so they stay planted. One crossing is exactly 7 loops
+  of the walk, so the round trip repeats without a jump.
 
 Godot's 2D lights treat each sprite pixel as lying in the plane of the screen, so the
 light direction is close but not exact for surfaces far from the floor.
