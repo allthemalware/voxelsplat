@@ -1,10 +1,12 @@
-"""Record the Godot hall as a GIF: flat sprites beside screen-space normal-mapped ones.
+"""Record one of the Godot scenes as a GIF: flat sprites beside screen-space
+normal-mapped ones.
 
 Needs Godot 4 and ImageMagick on the PATH, and the sprites from make_assets.py. Godot
 needs a display to render; without one this runs it under xvfb-run. From the
 repository:
 
-    python3 examples/godot_demo/record.py docs/images/godot_hall.gif
+    python3 examples/godot_demo/record.py hall docs/images/godot_hall.gif
+    python3 examples/godot_demo/record.py fireball docs/images/godot_fireball.gif
 """
 
 import os
@@ -15,8 +17,16 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-FRAMES = 238            # one walk east and back at 24 fps: 2 crossings of 7 loops of 17 frames
-CROP = "270x180+50+110"  # the lamp's pool, the pillars and the Fox's path in the 480 x 320 view
+# Each scene: its frames at 24 fps, one whole loop of it, and the part of the 480 x 320
+# view to show.
+SCENES = {
+    # A walk east and back: 2 crossings of 7 loops of 17 frames. The lamp's pool, the
+    # pillars and the Fox's path.
+    "hall": (238, "270x180+50+110"),
+    # A cast of 22 frames and 2 loops of the 26 frame idle. The Mage, the pillars and
+    # the dummy.
+    "fireball": (74, "270x180+34+100"),
+}
 ZOOM = 2
 BACKGROUND = "#74868b"
 FONT = "DejaVu-Sans-Bold"
@@ -36,7 +46,8 @@ def magick(*arguments):
 
 
 def main():
-    output = Path(sys.argv[1]).resolve()
+    scene, output = sys.argv[1], Path(sys.argv[2]).resolve()
+    frames, crop = SCENES[scene]
     # Running a project does not re-import changed sprites, so import first.
     godot("--headless", "--import")
     with tempfile.TemporaryDirectory() as temp:
@@ -45,13 +56,13 @@ def main():
             (temp / name).mkdir()
             godot("--rendering-driver", "opengl3", "--resolution", "480x320",
                   "--write-movie", temp / name / "f.png", "--fixed-fps", "24",
-                  "--quit-after", str(FRAMES), "--", *user_arguments)
+                  "--quit-after", str(frames), f"res://{scene}.tscn", "--", *user_arguments)
         timed = []
-        for n in range(FRAMES):
+        for n in range(frames):
             frame = temp / f"pair-{n:04d}.png"
             panels = []
             for name, _, title in PANELS:
-                panels += ["(", temp / name / f"f{n:08d}.png", "+gravity", "-crop", CROP, "+repage",
+                panels += ["(", temp / name / f"f{n:08d}.png", "+gravity", "-crop", crop, "+repage",
                            "-filter", "point", "-resize", f"{ZOOM * 100}%",
                            "-background", BACKGROUND, "-gravity", "north", "-splice", "0x30",
                            "-font", FONT, "-pointsize", 15, "-fill", "white",
@@ -61,7 +72,7 @@ def main():
             timed += ["-delay", 5 if n % 6 == 5 else 4, frame]
         # One palette for every frame, so pixels that do not change keep their colour
         # and the GIF stores only what moves.
-        samples = [temp / f"pair-{n:04d}.png" for n in range(0, FRAMES, FRAMES // 4)]
+        samples = [temp / f"pair-{n:04d}.png" for n in range(0, frames, frames // 4)]
         magick(*samples, "-append", "+dither", "-colors", 128, "-unique-colors", temp / "palette.png")
         magick("-loop", 0, *timed, "+dither", "-remap", temp / "palette.png",
                "-layers", "optimize", output)

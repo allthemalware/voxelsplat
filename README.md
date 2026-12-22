@@ -52,6 +52,14 @@ The Khronos [BrainStem](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/
 blender --background --python-exit-code 1 --python examples/brainstem_demo.py -- BrainStem.glb out/
 ```
 
+A fantasy character: the Mage from Kay Lousberg's [KayKit Adventurers](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0) pack, skinned body parts with a hat, a cape, a wand and a book. Its colours come from one texture with shading baked in, so the script groups the colours its faces use into a dozen roles.
+
+![The KayKit Mage idling, walking and casting a spell: Blender beside voxelsplat](docs/images/mage_compared.gif)
+
+```sh
+blender --background --python-exit-code 1 --python examples/mage_demo.py -- Mage.glb out/
+```
+
 **Export Passes** writes a depth map and a normal map beside every sheet. Here the view turns a quarter each loop: normals in world space change colour with the view, while **Normal Space: Screen** keeps red for right, green for up and blue for towards the viewer, whichever way the Fox is turned.
 
 ![The Fox walking and turning beside its depth map and its normal maps in world and screen space](docs/images/fox_passes.gif)
@@ -60,9 +68,15 @@ In a game engine the sprites can be lit live. With **Normal Space: Screen** the 
 
 ![A Godot hall lit by one lamp, with flat sprites on the left and screen-space normal-mapped sprites on the right, as the Fox walks under the lamp](docs/images/godot_hall.gif)
 
+In a second scene the Mage casts a fireball down the darkened hall at a training dummy. The fireball carries a light with it: the floor, the pillars and the Mage take its light by which way they face as it flies past, their shadows swing round behind them, and it bursts on the dummy in a flash.
+
+![The Mage casting a fireball at a training dummy in the Godot hall, with flat sprites on the left and screen-space normal-mapped sprites on the right](docs/images/godot_fireball.gif)
+
 The Godot project is in [examples/godot_demo](examples/godot_demo/README.md), with the script that renders its sprites.
 
 <sub>Fox model by PixelMannen ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)); rigging and animation by tomkranis, and glTF conversion by AsoboStudio and scurest (both [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It was resized, turned and re-rendered for these pictures, which are also under CC BY 4.0.</sub>
+
+<sub>Mage model by [Kay Lousberg](https://www.kaylousberg.com) ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)).</sub>
 
 <sub>BrainStem model © 2017 Smith Micro Software, Inc., by Keith Hunter, under the [Poser EULA](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/LicenseRef-Poser-EULA.txt); it was resized, turned and re-rendered for this picture.</sub>
 
