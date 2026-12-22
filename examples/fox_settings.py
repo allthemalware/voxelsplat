@@ -1,11 +1,14 @@
 """Render the Khronos Fox walking with one VoxelSplat setting after another, in one GIF.
 
-Each setting gets two loops of the walk under a caption, from the defaults through
-voxel size, splat size, outline, rotation, camera and palette to the depth pass.
+Each setting gets two loops of the walk under a caption. fox_settings.gif goes from
+the defaults through voxel size, splat size, outline, rotation, camera and palette
+to the depth pass; fox_outline_ascii.gif shows thin outlines and ASCII texturing.
 It uses the same Fox as fox_demo.py and needs the same things: Blender 4.4 or newer
 with the extension installed, ImageMagick 7 on the PATH and Fox.glb. Run:
 
     blender --background --python-exit-code 1 --python examples/fox_settings.py -- Fox.glb out/
+
+Add settings or outline_ascii to the end to make only that picture.
 """
 
 import json
@@ -20,7 +23,9 @@ from fox_demo import BACKGROUND, COLOURS, FONT, MARGIN, VOXEL, ZOOM, load_fox, m
 ARCTIC = {"fox_orange": (214, 222, 230), "fox_white": (255, 255, 255),
           "fox_brown": (120, 130, 145), "fox_black": (40, 44, 52)}
 DEFAULTS = {"voxel_size": VOXEL, "splat_px": 2, "outline": True, "rotation_steps": 0,
-            "camera_kind": "iso", "snap": "stable", "seed": 0, "export_passes": False}
+            "camera_kind": "iso", "snap": "stable", "seed": 0, "export_passes": False,
+            "outline_px": 0, "ascii": False, "ascii_cell_splats": 4, "ascii_ramp": "ascii",
+            "ascii_background": False, "ascii_dither": False}
 # (caption, settings that differ from DEFAULTS, palette, sheet to show)
 SETTINGS = [
     ("Default  (voxel 1/16, splat 2 px)", {}, COLOURS, "colour"),
@@ -36,6 +41,24 @@ SETTINGS = [
     ("Palette: arctic fox", {}, ARCTIC, "colour"),
     ("Depth pass  (white = nearest)", {"export_passes": True}, COLOURS, "depth"),
 ]
+# Thin outlines and ASCII texturing, for the second picture.
+TEXT = {"ascii": True, "ascii_background": True}
+OUTLINE_AND_ASCII = [
+    ("Default outline  (one splat)", {}, COLOURS, "colour"),
+    ("Outline 1 px", {"outline_px": 1}, COLOURS, "colour"),
+    ("Splat pixels 3, outline 1 px", {"splat_px": 3, "outline_px": 1}, COLOURS, "colour"),
+    ("ASCII, 4 splats a character", {"ascii": True}, COLOURS, "colour"),
+    ("ASCII, 4 splats, background", TEXT, COLOURS, "colour"),
+    ("ASCII, 2 splats, background", {**TEXT, "ascii_cell_splats": 2}, COLOURS, "colour"),
+    ("ASCII, 1 splat, background", {**TEXT, "ascii_cell_splats": 1}, COLOURS, "colour"),
+    ("ASCII, long ramp, 3 px splats", {**TEXT, "ascii_ramp": "ascii_long", "splat_px": 3}, COLOURS, "colour"),
+    ("ASCII, dithered", {**TEXT, "ascii_dither": True}, COLOURS, "colour"),
+    ("ASCII, shade blocks", {**TEXT, "ascii_ramp": "blocks_shade"}, COLOURS, "colour"),
+    ("ASCII, braille, 2 splats", {**TEXT, "ascii_ramp": "braille", "ascii_cell_splats": 2}, COLOURS, "colour"),
+    ("ASCII, binary, outline 1 px", {**TEXT, "ascii_ramp": "binary", "outline_px": 1}, COLOURS, "colour"),
+]
+PICTURES = {"settings": ("fox_settings.gif", SETTINGS),
+            "outline_ascii": ("fox_outline_ascii.gif", OUTLINE_AND_ASCII)}
 LOOPS = 2
 TITLE = 30          # pixels above each frame for its caption
 
@@ -54,18 +77,11 @@ def export(fox, changes, palette, output):
     return json.loads(output.with_suffix(".json").read_text())
 
 
-def main():
-    model, out = (Path(arg).resolve() for arg in sys.argv[sys.argv.index("--") + 1:][:2])
-    folder = out / "settings"
+def gif(fox, count, settings, folder, output):
+    """One captioned loop per setting, joined into a GIF."""
     folder.mkdir(parents=True, exist_ok=True)
-    bpy.ops.preferences.addon_enable(module="bl_ext.user_default.voxelsplat")
-    rig, fox = load_fox(model)
-    set_action(rig, "Walk")
-    scene = bpy.context.scene
-    count = scene.frame_end - scene.frame_start + 1
-
     sheets = []
-    for n, (caption, changes, palette, shown) in enumerate(SETTINGS):
+    for n, (caption, changes, palette, shown) in enumerate(settings):
         path = folder / f"setting{n:02d}.png"
         data = export(fox, changes, palette, path)
         if shown != "colour":
@@ -86,7 +102,20 @@ def main():
                    "-font", FONT, "-pointsize", 15, "-fill", "white", "-annotate", "+0+7", caption, frame)
             # GIF delays are whole hundredths of a second; 4, 4, 4, 4, 4, 5 averages 24 fps.
             timed += ["-delay", 5 if len(timed) // 3 % 6 == 5 else 4, frame]
-    magick("-loop", 0, *timed, "+dither", "-colors", 128, "-layers", "optimize", out / "fox_settings.gif")
+    magick("-loop", 0, *timed, "+dither", "-colors", 128, "-layers", "optimize", output)
+
+
+def main():
+    model, out, *wanted = sys.argv[sys.argv.index("--") + 1:]
+    model, out = Path(model).resolve(), Path(out).resolve()
+    bpy.ops.preferences.addon_enable(module="bl_ext.user_default.voxelsplat")
+    rig, fox = load_fox(model)
+    set_action(rig, "Walk")
+    scene = bpy.context.scene
+    count = scene.frame_end - scene.frame_start + 1
+    for name in wanted or PICTURES:
+        output, settings = PICTURES[name]
+        gif(fox, count, settings, out / name, out / output)
 
 
 if __name__ == "__main__":

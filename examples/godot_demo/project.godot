@@ -1,0 +1,25 @@
+; Engine configuration file.
+
+config_version=5
+
+[application]
+
+config/name="VoxelSplat Hall"
+config/description="An isometric hall of VoxelSplat sprites lit by Godot's 2D lights through their screen-space normal maps."
+run/main_scene="res://hall.tscn"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=480
+window/size/viewport_height=320
+window/size/window_width_override=1440
+window/size/window_height_override=960
+window/stretch/mode="viewport"
+window/stretch/scale_mode="integer"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/canvas_textures/default_texture_filter=0

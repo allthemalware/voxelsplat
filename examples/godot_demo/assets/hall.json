@@ -1,0 +1,28 @@
+{
+  "fps": 24.0,
+  "frame_count": 1,
+  "frame_offsets": [
+    {
+      "x": 0,
+      "y": 0
+    }
+  ],
+  "frame_size": [
+    458,
+    296
+  ],
+  "grid": {
+    "origin": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "seed": 0,
+    "topology_mode": "solid_fallback",
+    "voxel_size": 0.0625
+  },
+  "origin": [
+    3,
+    167
+  ]
+}

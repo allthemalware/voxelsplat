@@ -28,6 +28,14 @@ The settings change the look a great deal. Here the Fox walks under one after an
 
 ![The Fox walking in voxelsplat as the settings change, one caption at a time](docs/images/fox_settings.gif)
 
+Outlines can be thinner than a splat, and **ASCII** redraws the ink as characters: square cells from one splat upwards, a choice of character ramps, and an optional background colour behind each character.
+
+![The Fox with a 1 pixel outline, then as ASCII characters of several sizes and ramps](docs/images/fox_outline_ascii.gif)
+
+**Scene Lights** shades the splats from Blender's own lights in place of the fixed face shading. Here a warm key, a blue fill and a white rim light the walk; the middle panel is the default shading for comparison.
+
+![The Fox under three lights: Blender, voxelsplat with face shading, and voxelsplat with scene lights](docs/images/fox_three_lights.gif)
+
 To make these pictures yourself, install the extension in Blender 4.4 or newer and ImageMagick 7, download [Fox.glb](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox/glTF-Binary) and run:
 
 ```sh
@@ -35,7 +43,23 @@ blender --background --python-exit-code 1 --python examples/fox_demo.py -- Fox.g
 blender --background --python-exit-code 1 --python examples/fox_settings.py -- Fox.glb out/
 ```
 
+The Khronos [BrainStem](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/BrainStem) robot, a standard animation test model made of many parts, each with its own flat colour, under a key, a strong blue side light and a rim:
+
+![The BrainStem robot under three lights: Blender, voxelsplat with face shading, and voxelsplat with scene lights](docs/images/brainstem_three_lights.gif)
+
+```sh
+blender --background --python-exit-code 1 --python examples/brainstem_demo.py -- BrainStem.glb out/
+```
+
+In a game engine the sprites can be lit live. With **Normal Space: Screen** the normal pass becomes a normal map for 2D lights; here Godot lights a dungeon hall of voxelsplat sprites with one lamp, and the Fox walks under it. Left, the same sprites without their normal maps light up evenly; right, every face takes the light by which way it turns, and the shadows are cast from the lamp across the floor.
+
+![A Godot hall lit by one lamp, with flat sprites on the left and screen-space normal-mapped sprites on the right, as the Fox walks under the lamp](docs/images/godot_hall.gif)
+
+The Godot project is in [examples/godot_demo](examples/godot_demo/README.md), with the script that renders its sprites.
+
 <sub>Fox model by PixelMannen ([CC0](https://creativecommons.org/publicdomain/zero/1.0/)); rigging and animation by tomkranis, and glTF conversion by AsoboStudio and scurest (both [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It was resized, turned and re-rendered for these pictures, which are also under CC BY 4.0.</sub>
+
+<sub>BrainStem model © 2017 Smith Micro Software, Inc., by Keith Hunter, under the [Poser EULA](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/LicenseRef-Poser-EULA.txt); it was resized, turned and re-rendered for this picture.</sub>
 
 ## What it is
 
@@ -80,7 +104,10 @@ the drawn splats of the render, or of all frames together for `sheet --passes`, 
 a part keeps its grey while others move; `part_id` stores `part_index + 1` in red (low)
 and green (high); `emission` holds the unshaded palette colour of `emissive` and
 `style` splats and is black elsewhere. They are opaque only where an ink splat
-is visible. In Blender, **Export Passes** writes the same images beside an exported PNG or
+is visible. `"render": {"normal_space": "screen"}` (or **Normal Space: Screen** in
+Blender) writes the normal pass in screen axes (X right, Y up, Z towards the
+viewer), ready as a normal map for 2D lighting in a game engine; flip green for
+engines that use the DirectX convention. In Blender, **Export Passes** writes the same images beside an exported PNG or
 sprite sheet.
 
 ## Development
