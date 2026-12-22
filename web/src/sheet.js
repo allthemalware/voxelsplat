@@ -7,7 +7,7 @@
 import { stableId } from "./sampler.js";
 
 /** Suffixes of the pass sheets, as the CLI and Blender name them. */
-export const PASS_SUFFIX = { color: "", normal: "_normal", depth: "_depth", part_id: "_id", emission: "_emission" };
+export const PASS_SUFFIX = { color: "", normal: "_normal", depth: "_depth", part_id: "_id", emission: "_emission", specular: "_specular" };
 
 export function baseName(model, clip) {
   return [stableId(model), clip ? stableId(clip) : "still"].join("_");
@@ -64,8 +64,8 @@ export function cliNote({ base, rows, columns, scale, passes }) {
   const command = (row, out) => `voxelsplat-cli sheet scenes/view${row}/*.json -o ${out}.png --columns ${columns}` +
     ` --scale ${scale}${passes ? ` --passes ${out}` : ""}`;
   const lines = [
-    `These are the frame scenes of ${base}.png in voxelsplat's scene format (format_version`,
-    "1.4.0), one file per frame, with a folder for each view (sheet row). The command-line",
+    `These are the frame scenes of ${base}.png in voxelsplat's scene format,`,
+    "one file per frame, with a folder for each view (sheet row). The command-line",
     "renderer turns them back into sprites:",
     "",
   ];

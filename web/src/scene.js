@@ -3,6 +3,30 @@
 import { encodeMesh } from "./engine.js";
 
 export const FORMAT_VERSION = "1.4.0";
+/** The version a scene needs once it sets any looks, surfaces or outlines. */
+export const FORMAT_VERSION_LOOKS = "1.5.0";
+
+/** Built-in flecks patterns for a colour; "" leaves the colour on the scene's default. */
+export const LOOK_PATTERNS = [
+  ["", "Default"],
+  ["flecks", "Flecks"],
+  ["none", "No flecks"],
+  ["grain", "Grain (wood)"],
+  ["strata", "Strata (stone)"],
+  ["plates", "Plates (metal)"],
+  ["mottle", "Mottle (cloth)"],
+  ["hatch", "Hatch (lines)"],
+];
+
+/** Patterns whose `axis` matters. */
+export const AXIS_PATTERNS = ["grain", "strata"];
+
+/** The render fields that need scene format 1.5. */
+const LOOK_FIELDS = ["looks", "role_looks", "surfaces", "role_outlines", "separation"];
+
+/** The format version a scene with this `render` object is written under. */
+export const formatVersion = (render) =>
+  LOOK_FIELDS.some((key) => render && render[key] !== undefined) ? FORMAT_VERSION_LOOKS : FORMAT_VERSION;
 
 /** Character ramps for ASCII texturing, darkest first (as in the Blender panel). */
 export const ASCII_RAMPS = {
@@ -129,7 +153,51 @@ export function renderSettings(look, palette, rotationSteps = 0, kind = look.cam
       dither: look.asciiDither,
     };
   }
+  addLooks(render, look, palette);
   return render;
+}
+
+/**
+ * Adds the 1.5 fields for the colours the palette uses. `look.colourLooks`, `surfaces`
+ * and `outlines` are keyed by role name; anything unset (or at its default) is left
+ * out, so a scene without such settings stays at format 1.4.
+ */
+function addLooks(render, look, palette) {
+  const looks = {};
+  const roleLooks = {};
+  const surfaces = {};
+  const outlines = {};
+  for (const role of Object.keys(palette)) {
+    const pattern = look.colourLooks?.[role];
+    if (pattern?.pattern) {
+      const seed = pattern.seed || 0;
+      const axis = AXIS_PATTERNS.includes(pattern.pattern) && pattern.axis ? pattern.axis : null;
+      if (seed === 0 && !axis) {
+        roleLooks[role] = pattern.pattern;
+      } else {
+        const entry = { pattern: pattern.pattern };
+        if (seed) entry.seed = seed;
+        if (axis) entry.axis = axis;
+        looks[`${role}_look`] = entry;
+        roleLooks[role] = `${role}_look`;
+      }
+    }
+    const surface = look.surfaces?.[role];
+    if (surface && (surface.metallic !== 0 || surface.roughness !== 1)) {
+      surfaces[role] = { metallic: Math.round(surface.metallic * 1000) / 1000, roughness: Math.round(surface.roughness * 1000) / 1000 };
+    }
+    const outline = look.outlines?.[role];
+    if (outline?.mode === "none") outlines[role] = null;
+    else if (outline?.mode === "custom") outlines[role] = { color: outline.colour, px: outline.px };
+  }
+  if (Object.keys(roleLooks).length) render.role_looks = roleLooks;
+  if (Object.keys(looks).length) render.looks = looks;
+  if (Object.keys(surfaces).length) render.surfaces = surfaces;
+  if (Object.keys(outlines).length) render.role_outlines = outlines;
+  const separation = look.separation;
+  if (separation && separation.by !== "off") {
+    render.separation = { by: separation.by, color: separation.colour, px: separation.px };
+  }
 }
 
 /**
@@ -156,7 +224,7 @@ export const meshBytes = (data) => encodeMesh(data);
  */
 export function frameScene({ voxelSize, seed, topology, parts, render }) {
   return {
-    format_version: FORMAT_VERSION,
+    format_version: formatVersion(render),
     grid: { origin: [0, 0, 0], voxel_size: short(voxelSize), seed },
     topology_mode: topology,
     parts: parts.map((p) => ({

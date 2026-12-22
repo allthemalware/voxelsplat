@@ -138,12 +138,13 @@ export class Engine {
 
   /**
    * Renders a built scene: `{origin, width, height, images}` with one RGBA image, or
-   * five (colour, normal, depth, part ID, emission) when `passes` is true.
+   * five (colour, normal, depth, part ID, emission) when `passes` is true, or six with
+   * specular added when it is 2.
    */
   render(handle, { passes = false, depthRange = null } = {}) {
     return this.#guard(() => {
       const ptr = this.exports.vs_scene_render(
-        handle, passes ? 1 : 0, depthRange ? 1 : 0, depthRange?.far ?? 0, depthRange?.near ?? 0);
+        handle, Number(passes), depthRange ? 1 : 0, depthRange?.far ?? 0, depthRange?.near ?? 0);
       const body = this.#take(ptr);
       const view = new DataView(body.buffer);
       const origin = [view.getInt32(0, true), view.getInt32(4, true)];

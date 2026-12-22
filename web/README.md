@@ -21,13 +21,18 @@ pixels as the Blender extension and the command-line tool.
 4. The model's colours are grouped into a palette of up to 32 from its materials,
    textures and vertex colours. Edit a colour, make it glow (it is then drawn in the
    emission pass), or give it the style look: bone and ash speckle with a halo in that
-   colour, also drawn in the emission pass.
+   colour, also drawn in the emission pass. Open a colour's row to give it a flecks
+   look (flecks, grain, strata, plates, mottle or hatch, with a seed and, for grain
+   and strata, an axis), a surface (metallic and roughness, which shade the splat and
+   fill the specular sheet) and its own outline (default, none or a colour and width).
+   Scenes that set any of these are written as format 1.5.0; others stay at 1.4.0.
 5. Tick the angles to render, each one a row of the sheet: the four isometric
    corners (front-right, back-right, back-left, front-left) and the flat front,
    right, back, left and top. **Isometric set**, **Cube sides** and **All** tick
    those sets at once. There is no view from below.
-6. Choose the rest of the look (tile and splat size, outline, lighting, speckle,
-   ASCII) and the output (auxiliary passes, scale). Tile px follows the voxels per
+6. Choose the rest of the look (tile and splat size, outline and separation lines
+   between parts or colours, lighting, speckle, ASCII) and the output (auxiliary
+   passes, including specular, and scale). Tile px follows the voxels per
    tile while it matches them, one splat per voxel; a note shows how many pixels a
    voxel covers and offers to match them again. The preview shows the current frame
    as you change settings, with the sheet's expected size.

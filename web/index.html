@@ -131,7 +131,7 @@
       <label class="range"><span>Colours <b><output id="colour-count-out">8</output></b></span>
         <input type="range" id="colour-count" min="1" max="32" value="8"></label>
       <ol class="swatches" id="swatches"></ol>
-      <p class="hint">The model's colours, grouped. Edit a colour or give it a role: glows are drawn in the emission pass.</p>
+      <p class="hint">The model's colours, grouped. Edit a colour or give it a role: glows are drawn in the emission pass. Open a row to give it a flecks look, metallic and roughness (the specular sheet), or its own outline.</p>
     </fieldset>
 
     <fieldset id="look" disabled>
@@ -161,6 +161,15 @@
         <label title="0 draws the outline one splat wide">Width px <input type="number" id="outline-px" min="0" max="64" step="1" value="0"></label>
       </div>
       <div class="row">
+        <label title="Draws lines where one part or colour passes in front of another">Separation lines <select id="separation">
+          <option value="off">Off</option>
+          <option value="part">By part</option>
+          <option value="role">By colour</option>
+        </select></label>
+        <label class="colour">Colour <input type="color" id="separation-colour" value="#100e14"></label>
+        <label>Width px <input type="number" id="separation-px" min="1" max="16" step="1" value="1"></label>
+      </div>
+      <div class="row">
         <label>Lighting <select id="lighting"></select></label>
         <label title="0 shades smoothly">Light bands <input type="number" id="light-steps" min="0" max="64" step="1" value="0"></label>
       </div>
@@ -186,7 +195,7 @@
     <fieldset id="output" disabled>
       <legend>Output</legend>
       <div class="checks">
-        <label class="check"><input type="checkbox" id="passes"> Normal, depth, part ID and emission sheets</label>
+        <label class="check"><input type="checkbox" id="passes"> Normal, depth, part ID, emission and specular sheets</label>
       </div>
       <div class="row">
         <label>Normal map axes <select id="normal-space">

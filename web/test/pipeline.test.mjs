@@ -18,6 +18,15 @@ const LOOK = {
   lighting: "faces", lightSteps: 0, normalSpace: "world", speckle: "fnv", ascii: false,
 };
 
+// One look, one surface, one role outline and separation, on the colours a model has.
+const look15 = (roles) => ({
+  ...LOOK,
+  colourLooks: { [roles[0]]: { pattern: "plates", seed: 3, axis: "" } },
+  surfaces: { [roles[0]]: { metallic: 0.8, roughness: 0.35 } },
+  outlines: { [roles[0]]: { mode: "custom", colour: [200, 40, 40], px: 2 } },
+  separation: { by: "role", colour: [10, 8, 12], px: 1 },
+});
+
 async function project(model) {
   return new Project({ ...(await parseGlb(model)), name: "test" });
 }
@@ -114,7 +123,9 @@ test("rendering is repeatable and matches the written scene files", async () => 
     const prepared = p.prepare({ size: 2 });
     const clip = p.clips[0];
     const { times } = p.rig.frameTimes(clip, { fps: 6 });
-    const views = [0, 1].map((turns) => renderSettings(LOOK, palette(p), turns));
+    const views = [0, 1].map((turns) => renderSettings(look15(Object.keys(palette(p))), palette(p), turns));
+    assert.ok(views.every((view) => view.looks && view.surfaces && view.role_outlines && view.separation));
+    assert.equal(p.scene(prepared, p.sample(prepared, clip, 0), views[0]).format_version, "1.5.0");
     const first = await p.render(pool, prepared, { clip, times, views, passes: true });
     const again = await p.render(pool, prepared, { clip, times, views, passes: true });
     assert.deepEqual(again.cells, first.cells);
@@ -125,13 +136,13 @@ test("rendering is repeatable and matches the written scene files", async () => 
       for (const [f, frame] of first.frames.entries()) {
         const handle = engine.buildScene(p.sceneText(prepared, frame, view));
         const cell = first.cells[v * times.length + f];
-        const alone = engine.render(handle, { passes: true, depthRange: first.range });
+        const alone = engine.render(handle, { passes: 2, depthRange: first.range });
         assert.deepEqual(alone, cell);
         engine.removeScene(handle);
       }
     }
     const sheets = await p.pack(pool, first.cells, { columns: times.length, scale: 2 });
-    assert.deepEqual(sheets.map((s) => s.pass), ["color", "normal", "depth", "part_id", "emission"]);
+    assert.deepEqual(sheets.map((s) => s.pass), ["color", "normal", "depth", "part_id", "emission", "specular"]);
     const { sheet } = sheets[0];
     assert.equal(sheet.width, sheet.cellWidth * times.length);
     assert.equal(sheet.height, sheet.cellHeight * 2);

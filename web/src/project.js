@@ -5,7 +5,7 @@ import { clusterColours, triangleColours } from "./colours.js";
 import { Rig } from "./sampler.js";
 import { contractText, frameScene, meshBytes, meshData, partRoles } from "./scene.js";
 
-const PASS_NAMES = ["color", "normal", "depth", "part_id", "emission"];
+const PASS_NAMES = ["color", "normal", "depth", "part_id", "emission", "specular"];
 
 /** Default role names for palette entries: colour_01, colour_02, ... */
 export const colourRole = (i) => `colour_${String(i + 1).padStart(2, "0")}`;
@@ -119,7 +119,8 @@ export class Project {
    * Renders frames at `times` of `clip` in every view (`views` are contract render
    * objects). Returns `{frames, cells, range}`: the sampled frames, and per view and
    * frame (view-major) `{origin, width, height, images}` with one image, or five with
-   * `passes`, whose depth then shares one scale (`range`) across all cells.
+   * `passes` (and a sixth, specular), whose depth then shares one scale (`range`) across
+   * all cells.
    */
   async render(pool, prepared, { clip = null, times = [0], inPlace = false, views, passes = false, signal, onProgress } = {}) {
     const frames = [];
@@ -164,7 +165,7 @@ export class Project {
         }
       }
       const rendered = await Promise.all(built.map((b) =>
-        pool.call(b.worker, "render", { id: b.id, views, passes, depthRange: range }).then((out) => {
+        pool.call(b.worker, "render", { id: b.id, views, passes: passes ? 2 : 0, depthRange: range }).then((out) => {
           step(++done, total, "rendering");
           return out;
         })));

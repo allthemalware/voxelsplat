@@ -277,6 +277,10 @@ input[type="color"]::-moz-color-swatch { border: 0; border-radius: 2px; }
 .swatches { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .swatches li { display: grid; grid-template-columns: 40px 1fr 4.5ch; gap: 8px; align-items: center; }
 .swatches select { padding: 5px 6px; font-size: 12px; }
+.swatches .colour-more { grid-column: 1 / -1; }
+.swatches summary { cursor: pointer; font-size: 11px; color: var(--ui-dim); }
+.colour-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding: 6px 0 4px 4px; font-size: 12px; }
+.colour-fields label { display: flex; flex-direction: column; gap: 2px; }
 .swatches .share { font-size: 11px; color: var(--ui-dim); text-align: right; }
 
 /* buttons, and download links drawn as buttons */

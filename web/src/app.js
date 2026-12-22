@@ -6,7 +6,7 @@ import { ACCEPT, loadModel, readPixels } from "./model.js";
 import { LocalPool, Pool } from "./pool.js";
 import { AbortError, colourRole, Project } from "./project.js";
 import { FACINGS } from "./sampler.js";
-import { ANGLE_SETS, ANGLES, ASCII_RAMPS, LIGHTINGS, renderSettings } from "./scene.js";
+import { ANGLE_SETS, ANGLES, ASCII_RAMPS, AXIS_PATTERNS, LIGHTINGS, LOOK_PATTERNS, renderSettings } from "./scene.js";
 import { baseName, cliNote, PASS_SUFFIX, scenePath, sidecar, sidecarText } from "./sheet.js";
 import { Viewer } from "./viewer.js";
 import { zip } from "./zip.js";
@@ -103,6 +103,12 @@ function readSettings() {
     colourCount: int("colour-count", 1, 32, 8),
     names: swatches.map((li, i) => li.querySelector("select").value || colourRole(i)),
     colours: swatches.map((li) => fromHex(li.querySelector("input").value)),
+    ...readColourLooks(swatches),
+    separation: {
+      by: $("separation").value,
+      colour: fromHex($("separation-colour").value),
+      px: int("separation-px", 1, 16, 1),
+    },
     angles: checkedAngles(),
     tilePx: int("tile-px", 1, 4096, 32),
     splatPx: int("splat-px", 1, 64, 2),
@@ -122,6 +128,38 @@ function readSettings() {
     normalSpace: $("normal-space").value,
     scale: int("scale", 1, 64, 1),
   };
+}
+
+/**
+ * The per-colour looks, surfaces and outlines, by role name. As with the palette, the
+ * first colour of a role decides it.
+ */
+function readColourLooks(swatches) {
+  const colourLooks = {};
+  const surfaces = {};
+  const outlines = {};
+  swatches.forEach((li, i) => {
+    const role = li.querySelector("select").value || colourRole(i);
+    if (role in colourLooks) return;
+    const field = (name) => li.querySelector(`[data-field="${name}"]`);
+    const number = (name, min, max, fallback) => {
+      const input = field(name);
+      const value = Number(input.value);
+      return Number.isFinite(value) && input.value !== "" ? Math.min(max, Math.max(min, value)) : fallback;
+    };
+    colourLooks[role] = {
+      pattern: field("look").value,
+      seed: Math.round(number("seed", 0, 4294967295, 0)),
+      axis: field("axis").value,
+    };
+    surfaces[role] = { metallic: number("metallic", 0, 1, 0), roughness: number("roughness", 0, 1, 1) };
+    outlines[role] = {
+      mode: field("outline-mode").value,
+      colour: fromHex(field("outline-colour").value),
+      px: Math.round(number("outline-px", 1, 64, 1)),
+    };
+  });
+  return { colourLooks, surfaces, outlines };
 }
 
 /** The ids of the ticked angles, in the order of ANGLES; the first if none is. */
@@ -536,6 +574,55 @@ function fail(error) {
   setStatus("error");
 }
 
+/** The disclosure under a palette row: look, surface and outline of that colour. */
+function colourDetails(i) {
+  const details = document.createElement("details");
+  details.className = "colour-more";
+  const summary = document.createElement("summary");
+  summary.textContent = "Look, surface, outline";
+  const body = document.createElement("div");
+  body.className = "colour-fields";
+  const label = (text, control, title) => {
+    const l = document.createElement("label");
+    if (title) l.title = title;
+    l.append(`${text} `, control);
+    return l;
+  };
+  const make = (tag, field, aria) => {
+    const el = document.createElement(tag);
+    el.dataset.field = field;
+    el.setAttribute("aria-label", `Colour ${i + 1} ${aria}`);
+    return el;
+  };
+  const input = (field, aria, type, attrs) => {
+    const el = make("input", field, aria);
+    el.type = type;
+    Object.assign(el, attrs);
+    return el;
+  };
+  const look = make("select", "look", "look");
+  for (const [value, text] of LOOK_PATTERNS) look.append(new Option(text, value));
+  const axis = make("select", "axis", "axis");
+  for (const [value, text] of [["", "Default"], ["x", "X"], ["y", "Y"], ["z", "Z"]]) axis.append(new Option(text, value));
+  const outline = make("select", "outline-mode", "outline");
+  for (const [value, text] of [["default", "Default"], ["none", "None"], ["custom", "Custom"]]) outline.append(new Option(text, value));
+  body.append(
+    label("Look", look, "Flecks pattern for this colour"),
+    label("Seed", input("seed", "look seed", "number", { min: 0, max: 4294967295, step: 1, value: "0" })),
+    label("Axis", axis, "Direction of grain and strata"),
+    label("Metallic", input("metallic", "metallic", "range", { min: 0, max: 1, step: 0.05, value: "0" }),
+      "Shades the splat and writes the specular sheet"),
+    label("Roughness", input("roughness", "roughness", "range", { min: 0, max: 1, step: 0.05, value: "1" }),
+      "1 is matte"),
+    label("Outline", outline),
+    label("Outline colour", input("outline-colour", "outline colour", "color", { value: "#100e14" })),
+    label("Outline px", input("outline-px", "outline width", "number", { min: 1, max: 64, step: 1, value: "1" })),
+  );
+  axis.disabled = true;
+  details.append(summary, body);
+  return details;
+}
+
 function buildSwatches() {
   const count = int("colour-count", 1, 32, 8);
   const { palette } = app.project.palette(count);
@@ -553,7 +640,7 @@ function buildSwatches() {
     const share = document.createElement("span");
     share.className = "share";
     share.textContent = `${(entry.weight * 100).toFixed(entry.weight < 0.01 ? 1 : 0)}%`;
-    li.append(colour, role, share);
+    li.append(colour, role, share, colourDetails(i));
     return li;
   }));
 }
@@ -662,6 +749,10 @@ function wire() {
     if (target.id === "files") return;
     if (target.id === "colour-count") buildSwatches();
     if (target.id === "voxels") followVoxels();
+    if (target.dataset.field === "look") {
+      const axis = target.closest("li").querySelector('[data-field="axis"]');
+      axis.disabled = !AXIS_PATTERNS.includes(target.value);
+    }
     // A sheet needs at least one angle.
     if (target.name === "angle" && !form.querySelector('input[name="angle"]:checked')) target.checked = true;
     changed();
