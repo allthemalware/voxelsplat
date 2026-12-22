@@ -76,7 +76,10 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 pub fn run(command: &str, args: &[String]) -> Result<(), String> {
     let opts = parse(args)?;
-    let path = opts.model.as_deref().ok_or_else(|| format!("{command} needs a model file\n{USAGE}"))?;
+    let path = opts
+        .model
+        .as_deref()
+        .ok_or_else(|| format!("{command} needs a model file\n{USAGE}"))?;
     let model = load_model(path)?;
     for warning in model.warnings() {
         eprintln!("warning: {warning}");
@@ -87,7 +90,10 @@ pub fn run(command: &str, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let settings_path = opts.settings.as_deref().ok_or("model needs --settings <s.json>")?;
+    let settings_path = opts
+        .settings
+        .as_deref()
+        .ok_or("model needs --settings <s.json>")?;
     let out = opts.output.as_deref().ok_or("model needs -o <dir>")?;
     let text = fs::read_to_string(settings_path)
         .map_err(|e| format!("could not read {settings_path}: {e}"))?;
@@ -102,13 +108,19 @@ pub fn run(command: &str, args: &[String]) -> Result<(), String> {
         }
         if let Some(scenes) = &opts.scenes {
             for (row, &view) in settings.views.iter().enumerate() {
-                let folder = Path::new(scenes).join(&sheet.base).join(format!("view{row}"));
+                let folder = Path::new(scenes)
+                    .join(&sheet.base)
+                    .join(format!("view{row}"));
                 fs::create_dir_all(&folder)
                     .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
-                let list = frame_scenes(&model, &settings, &sheet.clip, view).map_err(|e| e.to_string())?;
+                let list = frame_scenes(&model, &settings, &sheet.clip, view)
+                    .map_err(|e| e.to_string())?;
                 for (frame, scene) in list.iter().enumerate() {
                     let text = serde_json::to_string(scene).map_err(|e| e.to_string())?;
-                    write(&folder.join(format!("frame{frame:03}.json")), text.as_bytes())?;
+                    write(
+                        &folder.join(format!("frame{frame:03}.json")),
+                        text.as_bytes(),
+                    )?;
                 }
             }
         }

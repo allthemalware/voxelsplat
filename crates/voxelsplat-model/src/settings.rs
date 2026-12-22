@@ -187,7 +187,10 @@ impl ModelSettings {
 
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.format != 1 {
-            return Err(bad(format!("format {} is not supported (this reads format 1)", self.format)));
+            return Err(bad(format!(
+                "format {} is not supported (this reads format 1)",
+                self.format
+            )));
         }
         if !self.size.is_finite() || !(0.25..=64.0).contains(&self.size) {
             return Err(bad("size must be between 0.25 and 64 tiles"));
@@ -217,10 +220,16 @@ impl ModelSettings {
         }
         for clip in &self.clips {
             if !(1..=60).contains(&clip.fps) {
-                return Err(bad(format!("clip {:?}: fps must be between 1 and 60", clip.name)));
+                return Err(bad(format!(
+                    "clip {:?}: fps must be between 1 and 60",
+                    clip.name
+                )));
             }
             if clip.max_frames == 0 {
-                return Err(bad(format!("clip {:?}: max_frames must be at least 1", clip.name)));
+                return Err(bad(format!(
+                    "clip {:?}: max_frames must be at least 1",
+                    clip.name
+                )));
             }
         }
         self.render.validate().map_err(|e| bad(e.to_string()))?;

@@ -9,7 +9,9 @@ use voxelsplat_contract::Scene;
 use voxelsplat_core::{
     batch::{SpriteSheet, pack_sheet},
     png_io,
-    render::{DepthRange, Frame, Image, Passes, depth_range, render_frame, render_passes_with_depth},
+    render::{
+        DepthRange, Frame, Image, Passes, depth_range, render_frame, render_passes_with_depth,
+    },
     scene::{VoxelScene, build_voxel_scene_using},
     voxelize::{DEFAULT_MAX_CELLS, Voxelization, voxelize},
 };
@@ -75,7 +77,8 @@ where
         return (0..count).map(f).collect();
     }
     let next = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<T, ModelError>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let slots: Vec<Mutex<Option<Result<T, ModelError>>>> =
+        (0..count).map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -150,7 +153,10 @@ fn render_clip(
     let run = sample_run(model, settings, clip_name)?;
     let frame_count = run.times.len();
     let views = &settings.views;
-    let view_render: Vec<_> = views.iter().map(|&v| view_settings(settings, &run.roles, v)).collect();
+    let view_render: Vec<_> = views
+        .iter()
+        .map(|&v| view_settings(settings, &run.roles, v))
+        .collect();
     let passes = settings.passes_wanted();
 
     // Rigid meshes voxelize once each; deformed ones every frame.
@@ -161,11 +167,17 @@ fn render_clip(
     })?;
     let voxel_scenes: Vec<VoxelScene> = parallel_map(frame_count, threads, |f| {
         let scene = run.scene(model, settings, f, false);
-        let mut voxel_scene = build_voxel_scene_using(&scene, |index, part| match &run.frames[f][index].mesh {
-            MeshSource::Baked(id) => Ok(baked[*id].clone()),
-            MeshSource::Deformed(_) => voxelize(&part.mesh, &scene.grid, scene.topology_mode, DEFAULT_MAX_CELLS),
-        })
-        .map_err(render_err)?;
+        let mut voxel_scene =
+            build_voxel_scene_using(&scene, |index, part| match &run.frames[f][index].mesh {
+                MeshSource::Baked(id) => Ok(baked[*id].clone()),
+                MeshSource::Deformed(_) => voxelize(
+                    &part.mesh,
+                    &scene.grid,
+                    scene.topology_mode,
+                    DEFAULT_MAX_CELLS,
+                ),
+            })
+            .map_err(render_err)?;
         // A reused voxelization carries its cells' role indices but the frame scene left
         // the mesh (and with it the role table) out, so give each part its table back.
         for (index, part) in voxel_scene.parts.iter_mut().enumerate() {
@@ -180,17 +192,29 @@ fn render_clip(
     let jobs = views.len() * frame_count;
     let (colour, extra): (Vec<Frame>, Vec<Passes>) = if passes.is_empty() {
         let frames = parallel_map(jobs, threads, |j| {
-            render_frame(&voxel_scenes[j % frame_count], &view_render[j / frame_count]).map_err(render_err)
+            render_frame(
+                &voxel_scenes[j % frame_count],
+                &view_render[j / frame_count],
+            )
+            .map_err(render_err)
         })?;
         (frames, Vec::new())
     } else {
         let ranges = parallel_map(jobs, threads, |j| {
-            depth_range(&voxel_scenes[j % frame_count], &view_render[j / frame_count]).map_err(render_err)
+            depth_range(
+                &voxel_scenes[j % frame_count],
+                &view_render[j / frame_count],
+            )
+            .map_err(render_err)
         })?;
         let range = ranges.into_iter().flatten().reduce(DepthRange::union);
         let all = parallel_map(jobs, threads, |j| {
-            render_passes_with_depth(&voxel_scenes[j % frame_count], &view_render[j / frame_count], range)
-                .map_err(render_err)
+            render_passes_with_depth(
+                &voxel_scenes[j % frame_count],
+                &view_render[j / frame_count],
+                range,
+            )
+            .map_err(render_err)
         })?;
         let colour = all
             .iter()
@@ -206,7 +230,10 @@ fn render_clip(
     let scale = settings.scale;
     let sheet = pack_sheet(&colour, columns).map_err(render_err)?;
     let mut images = BTreeMap::new();
-    images.insert("color".to_owned(), sheet.image.scaled(scale).map_err(render_err)?);
+    images.insert(
+        "color".to_owned(),
+        sheet.image.scaled(scale).map_err(render_err)?,
+    );
     for pass in &passes {
         let frames: Vec<Frame> = extra
             .iter()
@@ -222,7 +249,10 @@ fn render_clip(
             })
             .collect();
         let packed = pack_sheet(&frames, columns).map_err(render_err)?;
-        images.insert((*pass).to_owned(), packed.image.scaled(scale).map_err(render_err)?);
+        images.insert(
+            (*pass).to_owned(),
+            packed.image.scaled(scale).map_err(render_err)?,
+        );
     }
 
     let base = base_name(model.name(), run.clip.map(|c| model.clips[c].name.as_str()));
@@ -242,7 +272,11 @@ fn model_clip_name(model: &Model, run: &Run) -> String {
 
 /// File name stem: `<model>_<clip>`, or `<model>_still`.
 pub fn base_name(model: &str, clip: Option<&str>) -> String {
-    format!("{}_{}", stable_id(model), clip.map_or_else(|| "still".to_owned(), stable_id))
+    format!(
+        "{}_{}",
+        stable_id(model),
+        clip.map_or_else(|| "still".to_owned(), stable_id)
+    )
 }
 
 fn round_to(value: f64, digits: f64) -> f64 {
@@ -277,7 +311,10 @@ fn sidecar(
     let mut files = serde_json::Map::new();
     files.insert("color".to_owned(), json!(format!("{base}.png")));
     for pass in passes {
-        files.insert((*pass).to_owned(), json!(format!("{base}{}.png", pass_suffix(pass))));
+        files.insert(
+            (*pass).to_owned(),
+            json!(format!("{base}{}.png", pass_suffix(pass))),
+        );
     }
     let rows: Vec<Value> = settings
         .views

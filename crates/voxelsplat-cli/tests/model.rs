@@ -1,7 +1,9 @@
 use std::{fs, path::PathBuf, process::Command};
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/models").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/models")
+        .join(name)
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -17,8 +19,16 @@ fn cli() -> Command {
 
 #[test]
 fn model_info_prints_json() {
-    let out = cli().arg("model-info").arg(fixture("rigid_trap.glb")).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = cli()
+        .arg("model-info")
+        .arg(fixture("rigid_trap.glb"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let info: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(info["clips"][0]["name"], "swing");
     assert_eq!(info["parts"].as_array().unwrap().len(), 2);
@@ -47,7 +57,11 @@ fn model_writes_sheets_passes_sidecar_and_scenes() {
         .args(["--threads", "2"])
         .output()
         .unwrap();
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     for name in [
         "rigid_trap_swing.png",
         "rigid_trap_swing_normal.png",
@@ -61,7 +75,12 @@ fn model_writes_sheets_passes_sidecar_and_scenes() {
     let side: serde_json::Value =
         serde_json::from_slice(&fs::read(out.join("rigid_trap_swing.json")).unwrap()).unwrap();
     assert_eq!(side["frame_count"], 13);
-    assert_eq!(fs::read_dir(scenes.join("rigid_trap_swing/view0")).unwrap().count(), 13);
+    assert_eq!(
+        fs::read_dir(scenes.join("rigid_trap_swing/view0"))
+            .unwrap()
+            .count(),
+        13
+    );
 
     // A scene file renders with the existing sheet command.
     let sheet = dir.join("one.png");
@@ -77,7 +96,11 @@ fn model_writes_sheets_passes_sidecar_and_scenes() {
 
 #[test]
 fn model_reports_bad_input() {
-    let out = cli().arg("model").arg(fixture("rigid_trap.glb")).output().unwrap();
+    let out = cli()
+        .arg("model")
+        .arg(fixture("rigid_trap.glb"))
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--settings"));
 }

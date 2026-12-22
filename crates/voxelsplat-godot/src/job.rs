@@ -207,9 +207,11 @@ mod tests {
 
     #[test]
     fn whole_floats_from_godot_json_read_as_integers() {
-        let s = parse_settings(r#"{"format":1.0,"voxels_per_tile":16.0,"views":[0.0,1.0],
+        let s = parse_settings(
+            r#"{"format":1.0,"voxels_per_tile":16.0,"views":[0.0,1.0],
             "clips":[{"name":"swing","fps":12.0}],"size":2.5,
-            "render":{"tile_px":16.0,"palette":{"bone":[220.0,210.0,195.0]}}}"#)
+            "render":{"tile_px":16.0,"palette":{"bone":[220.0,210.0,195.0]}}}"#,
+        )
         .unwrap();
         assert_eq!(s.voxels_per_tile, 16);
         assert_eq!(s.views, vec![0, 1]);

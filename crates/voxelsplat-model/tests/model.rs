@@ -48,7 +48,9 @@ fn rigid_trap_info_lists_clip_parts_and_roles() {
 
 #[test]
 fn rigid_trap_renders_thirteen_frames_with_a_sidecar() {
-    let model = Model::from_glb(&rigid_trap()).unwrap().with_name("spike trap");
+    let model = Model::from_glb(&rigid_trap())
+        .unwrap()
+        .with_name("spike trap");
     let s = settings(json!({
         "voxels_per_tile": 8,
         "clips": [{"name": "swing", "fps": 12, "loop": false}],
@@ -116,7 +118,9 @@ fn strike_flags_and_roles_reach_the_scenes() {
 #[test]
 fn views_make_rows_and_unknown_clips_list_the_choices() {
     let model = Model::from_glb(&rigid_trap()).unwrap();
-    let s = settings(json!({"voxels_per_tile": 4, "views": [0, 1], "clips": [{"name": "swing", "fps": 4}]}));
+    let s = settings(
+        json!({"voxels_per_tile": 4, "views": [0, 1], "clips": [{"name": "swing", "fps": 4}]}),
+    );
     let sheets = render_model(&model, &s, 1).unwrap();
     assert_eq!(sheets[0].sidecar["rows"].as_array().unwrap().len(), 2);
     assert_eq!(sheets[0].sidecar["rows"][1]["rotation_steps"], 1);
@@ -143,7 +147,9 @@ fn skinned_bar_bends() {
     let model = Model::from_glb(&skinned_bar()).unwrap();
     let info = model.info();
     assert!(info.parts[0].skinned);
-    let s = settings(json!({"voxels_per_tile": 8, "clips": [{"name": "bend", "fps": 4, "loop": false}]}));
+    let s = settings(
+        json!({"voxels_per_tile": 8, "clips": [{"name": "bend", "fps": 4, "loop": false}]}),
+    );
     let scenes = frame_scenes(&model, &s, "bend", 0).unwrap();
     let (first, last) = (&scenes[0], scenes.last().unwrap());
     assert_ne!(first.parts[0].mesh.positions, last.parts[0].mesh.positions);
@@ -199,7 +205,10 @@ fn texture_colours_become_roles() {
     // Settings win over the colour groups.
     let s = settings(json!({"render": {"palette": {"colour_02": [1, 2, 3]}}}));
     let scene = &frame_scenes(&model, &s, "still", 0).unwrap()[0];
-    assert_eq!(scene.render.as_ref().unwrap().palette["colour_02"], [1, 2, 3]);
+    assert_eq!(
+        scene.render.as_ref().unwrap().palette["colour_02"],
+        [1, 2, 3]
+    );
 }
 
 #[test]
@@ -215,22 +224,35 @@ fn material_roles_come_from_settings_then_names() {
 fn facing_turns_the_front_to_plus_x() {
     let model = Model::from_glb(&tall_box()).unwrap();
     // (facing, the model's own front axis in glTF terms)
-    for (facing, front) in [("+z", [0.0, 0.0, 1.0]), ("-z", [0.0, 0.0, -1.0]), ("+x", [1.0, 0.0, 0.0]), ("-x", [-1.0, 0.0, 0.0])] {
+    for (facing, front) in [
+        ("+z", [0.0, 0.0, 1.0]),
+        ("-z", [0.0, 0.0, -1.0]),
+        ("+x", [1.0, 0.0, 0.0]),
+        ("-x", [-1.0, 0.0, 0.0]),
+    ] {
         let s = settings(json!({"facing": facing, "size": 2, "fit_by": "longest"}));
         let fit = model.fit(&s);
         let m = fit.matrix;
         let dir = |v: [f64; 3]| {
-            [0, 1, 2].map(|r| (m[r * 4] * v[0] + m[r * 4 + 1] * v[1] + m[r * 4 + 2] * v[2]) / fit.scale)
+            [0, 1, 2]
+                .map(|r| (m[r * 4] * v[0] + m[r * 4 + 1] * v[1] + m[r * 4 + 2] * v[2]) / fit.scale)
         };
         let out = dir(front);
-        assert!((out[0] - 1.0).abs() < 1e-9 && out[1].abs() < 1e-9 && out[2].abs() < 1e-9, "{facing}: {out:?}");
+        assert!(
+            (out[0] - 1.0).abs() < 1e-9 && out[1].abs() < 1e-9 && out[2].abs() < 1e-9,
+            "{facing}: {out:?}"
+        );
         let up = dir([0.0, 1.0, 0.0]);
         assert!((up[2] - 1.0).abs() < 1e-9, "{facing}: up {up:?}");
     }
     // The box is 2 long along glTF Z, so a model facing +Z is 2 tiles long along X.
     let s = settings(json!({"size": 2}));
     let fit = model.fit(&s);
-    assert!((fit.size[0] - 2.0).abs() < 1e-9 && (fit.size[1] - 1.0).abs() < 1e-9 && (fit.size[2] - 1.0).abs() < 1e-9);
+    assert!(
+        (fit.size[0] - 2.0).abs() < 1e-9
+            && (fit.size[1] - 1.0).abs() < 1e-9
+            && (fit.size[2] - 1.0).abs() < 1e-9
+    );
     // Facing +X turns it so the long side lies along Y.
     let s = settings(json!({"size": 2, "facing": "+x"}));
     let fit = model.fit(&s);
@@ -253,9 +275,20 @@ fn a_moving_rigid_part_keeps_every_material_role() {
     let colour = &sheets[0].images["color"];
     // Both roles are drawn (their shades keep the dominant channel) in every frame of
     // the sheet, though the voxels were made once and moved.
-    let reddish = colour.rgba.chunks_exact(4).filter(|p| p[3] > 0 && p[0] > 100 && p[1] < 60).count();
-    let greenish = colour.rgba.chunks_exact(4).filter(|p| p[3] > 0 && p[1] > 100 && p[0] < 60).count();
-    assert!(reddish > 0 && greenish > 0, "rust {reddish}, bone {greenish}");
+    let reddish = colour
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| p[3] > 0 && p[0] > 100 && p[1] < 60)
+        .count();
+    let greenish = colour
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| p[3] > 0 && p[1] > 100 && p[0] < 60)
+        .count();
+    assert!(
+        reddish > 0 && greenish > 0,
+        "rust {reddish}, bone {greenish}"
+    );
 }
 
 #[test]
@@ -263,10 +296,15 @@ fn origin_fit_keeps_the_model_where_it_was_modelled() {
     let model = Model::from_glb(&tall_box()).unwrap();
     let centred = model.fit(&settings(json!({"size": 2})));
     for (units, scale) in [(1.0, 1.0), (2.0, 0.5)] {
-        let fit = model.fit(&settings(json!({"fit_by": "origin", "units_per_tile": units, "size": 7})));
+        let fit = model.fit(&settings(
+            json!({"fit_by": "origin", "units_per_tile": units, "size": 7}),
+        ));
         assert_eq!(fit.scale, scale);
         // No translation: the model's origin is the scene origin.
-        assert_eq!([fit.matrix[3], fit.matrix[7], fit.matrix[11]], [0.0, 0.0, 0.0]);
+        assert_eq!(
+            [fit.matrix[3], fit.matrix[7], fit.matrix[11]],
+            [0.0, 0.0, 0.0]
+        );
         // The bounds are the model's own, scaled, not centred; `size` is ignored.
         for k in 0..3 {
             assert!((fit.max[k] - fit.min[k] - fit.size[k]).abs() < 1e-9);
@@ -277,7 +315,9 @@ fn origin_fit_keeps_the_model_where_it_was_modelled() {
     let origin = model.fit(&settings(json!({"fit_by": "origin"})));
     assert!(centred.matrix != origin.matrix);
     // Bad values are rejected.
-    let bad = serde_json::from_value::<ModelSettings>(json!({"fit_by": "origin", "units_per_tile": 0})).unwrap();
+    let bad =
+        serde_json::from_value::<ModelSettings>(json!({"fit_by": "origin", "units_per_tile": 0}))
+            .unwrap();
     assert!(bad.validate().is_err());
 }
 
@@ -294,7 +334,10 @@ fn gltf_with_external_buffer_loads_through_the_resolver() {
     doc["buffers"][0]["uri"] = json!("cube%20data.bin");
     let bin = b.bin.clone();
     let json = serde_json::to_vec(&doc).unwrap();
-    let model = Model::from_gltf(&json, &|uri| (uri == "cube%20data.bin" || uri == "cube data.bin").then(|| bin.clone())).unwrap();
+    let model = Model::from_gltf(&json, &|uri| {
+        (uri == "cube%20data.bin" || uri == "cube data.bin").then(|| bin.clone())
+    })
+    .unwrap();
     assert_eq!(model.info().parts[0].triangles, 12);
 
     let missing = Model::from_gltf(&json, &|_| None).unwrap_err().to_string();
@@ -306,7 +349,10 @@ fn gltf_with_external_buffer_loads_through_the_resolver() {
         const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
         for chunk in bin.chunks(3) {
-            let n = chunk.iter().enumerate().fold(0u32, |n, (k, &v)| n | u32::from(v) << (16 - 8 * k));
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (k, &v)| n | u32::from(v) << (16 - 8 * k));
             for k in 0..4 {
                 if k <= chunk.len() {
                     out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
@@ -331,25 +377,43 @@ fn compressed_models_fail_with_a_clear_message() {
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "extensions": {"KHR_draco_mesh_compression": {"bufferView": 0, "attributes": {"POSITION": 0}}}}]}]
     });
     let e = Model::from_glb(&glb(&doc, &[])).unwrap_err().to_string();
-    assert!(e.contains("KHR_draco_mesh_compression") && e.contains("without Draco compression"), "{e}");
-    let doc = json!({"asset": {"version": "2.0"}, "extensionsRequired": ["EXT_meshopt_compression"]});
-    let e = Model::from_gltf(&serde_json::to_vec(&doc).unwrap(), &|_| None).unwrap_err().to_string();
-    assert!(e.contains("EXT_meshopt_compression") && e.contains("meshopt"), "{e}");
+    assert!(
+        e.contains("KHR_draco_mesh_compression") && e.contains("without Draco compression"),
+        "{e}"
+    );
+    let doc =
+        json!({"asset": {"version": "2.0"}, "extensionsRequired": ["EXT_meshopt_compression"]});
+    let e = Model::from_gltf(&serde_json::to_vec(&doc).unwrap(), &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("EXT_meshopt_compression") && e.contains("meshopt"),
+        "{e}"
+    );
 }
 
 #[test]
 fn output_is_identical_at_any_thread_count() {
     for bytes in [rigid_trap(), skinned_bar()] {
         let model = Model::from_glb(&bytes).unwrap();
-        let s = settings(json!({"voxels_per_tile": 8, "views": [0, 2], "passes": ["normal", "depth", "part_id", "emission"]}));
+        let s = settings(
+            json!({"voxels_per_tile": 8, "views": [0, 2], "passes": ["normal", "depth", "part_id", "emission"]}),
+        );
         let one = render_model(&model, &s, 1).unwrap();
         let four = render_model(&model, &s, 4).unwrap();
         assert_eq!(one.len(), four.len());
         for (a, b) in one.iter().zip(&four) {
             assert_eq!(a.sidecar, b.sidecar);
-            assert_eq!(a.images.keys().collect::<Vec<_>>(), b.images.keys().collect::<Vec<_>>());
+            assert_eq!(
+                a.images.keys().collect::<Vec<_>>(),
+                b.images.keys().collect::<Vec<_>>()
+            );
             for (key, image) in &a.images {
-                assert_eq!(encode_png(image).unwrap(), encode_png(&b.images[key]).unwrap(), "{key}");
+                assert_eq!(
+                    encode_png(image).unwrap(),
+                    encode_png(&b.images[key]).unwrap(),
+                    "{key}"
+                );
             }
         }
     }
@@ -371,10 +435,18 @@ fn in_place_removes_travel_over_the_ground() {
                         "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}]
     }));
     let model = Model::from_glb(&glb).unwrap();
-    let moving = settings(json!({"clips": [{"name": "walk", "loop": false, "fps": 4, "in_place": false}]}));
-    let fixed = settings(json!({"clips": [{"name": "walk", "loop": false, "fps": 4, "in_place": true}]}));
+    let moving =
+        settings(json!({"clips": [{"name": "walk", "loop": false, "fps": 4, "in_place": false}]}));
+    let fixed =
+        settings(json!({"clips": [{"name": "walk", "loop": false, "fps": 4, "in_place": true}]}));
     let a = frame_scenes(&model, &moving, "walk", 0).unwrap();
     let b = frame_scenes(&model, &fixed, "walk", 0).unwrap();
-    assert_ne!(a[0].parts[0].transform, a.last().unwrap().parts[0].transform);
-    assert_eq!(b[0].parts[0].transform, b.last().unwrap().parts[0].transform);
+    assert_ne!(
+        a[0].parts[0].transform,
+        a.last().unwrap().parts[0].transform
+    );
+    assert_eq!(
+        b[0].parts[0].transform,
+        b.last().unwrap().parts[0].transform
+    );
 }

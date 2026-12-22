@@ -23,7 +23,14 @@ impl Builder {
         self.views.len() - 1
     }
 
-    fn push(&mut self, view: usize, component: u32, count: usize, kind: &str, extra: Value) -> usize {
+    fn push(
+        &mut self,
+        view: usize,
+        component: u32,
+        count: usize,
+        kind: &str,
+        extra: Value,
+    ) -> usize {
         let mut a = json!({
             "bufferView": view, "componentType": component, "count": count, "type": kind
         });
@@ -60,11 +67,20 @@ impl Builder {
         }
         let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
         let view = self.view(&bytes);
-        self.push(view, 5126, data.len() / 3, "VEC3", json!({"min": lo, "max": hi}))
+        self.push(
+            view,
+            5126,
+            data.len() / 3,
+            "VEC3",
+            json!({"min": lo, "max": hi}),
+        )
     }
 
     pub fn indices(&mut self, data: &[u32]) -> usize {
-        let bytes: Vec<u8> = data.iter().flat_map(|v| (*v as u16).to_le_bytes()).collect();
+        let bytes: Vec<u8> = data
+            .iter()
+            .flat_map(|v| (*v as u16).to_le_bytes())
+            .collect();
         let view = self.view(&bytes);
         self.push(view, 5123, data.len(), "SCALAR", json!({}))
     }

@@ -205,9 +205,9 @@ impl Model {
             .collect();
         for i in 0..nodes.len() {
             for c in nodes[i].children.clone() {
-                let child = nodes
-                    .get_mut(c)
-                    .ok_or_else(|| format_err(format!("node {i} lists a child {c} that does not exist")))?;
+                let child = nodes.get_mut(c).ok_or_else(|| {
+                    format_err(format!("node {i} lists a child {c} that does not exist"))
+                })?;
                 if child.parent.is_some() {
                     return Err(format_err(format!("node {c} has two parents")));
                 }
@@ -217,7 +217,9 @@ impl Model {
 
         // The default scene's nodes, depth first, parents before children.
         let roots: Vec<usize> = if root.scenes.is_empty() {
-            (0..nodes.len()).filter(|&i| nodes[i].parent.is_none()).collect()
+            (0..nodes.len())
+                .filter(|&i| nodes[i].parent.is_none())
+                .collect()
         } else {
             let index = root.scene.unwrap_or(0);
             root.scenes
@@ -234,7 +236,9 @@ impl Model {
                 return Err(format_err(format!("scene refers to missing node {n}")));
             }
             if !seen.insert(n) {
-                return Err(format_err(format!("node {n} is reached twice (a cycle or shared node)")));
+                return Err(format_err(format!(
+                    "node {n} is reached twice (a cycle or shared node)"
+                )));
             }
             order.push(n);
             stack.extend(nodes[n].children.iter().rev());
@@ -297,7 +301,9 @@ impl Model {
                 Some(a) => {
                     let acc = doc.accessor(a)?;
                     if acc.components != 16 || acc.count < def.joints.len() {
-                        return Err(format_err("a skin's inverse bind matrices do not match its joints"));
+                        return Err(format_err(
+                            "a skin's inverse bind matrices do not match its joints",
+                        ));
                     }
                     (0..def.joints.len())
                         .map(|j| {
@@ -345,7 +351,9 @@ impl Model {
             let mut channels = Vec::new();
             let mut duration: f64 = 0.0;
             for channel in &def.channels {
-                let Some(node) = channel.target.node else { continue };
+                let Some(node) = channel.target.node else {
+                    continue;
+                };
                 let path = match channel.target.path.as_str() {
                     "translation" => Path::Translation,
                     "rotation" => Path::Rotation,
@@ -354,24 +362,31 @@ impl Model {
                     _ => continue,
                 };
                 if node >= nodes.len() {
-                    return Err(format_err(format!("animation {i} targets a node that does not exist")));
+                    return Err(format_err(format!(
+                        "animation {i} targets a node that does not exist"
+                    )));
                 }
-                let sampler = def
-                    .samplers
-                    .get(channel.sampler)
-                    .ok_or_else(|| format_err(format!("animation {i} uses a sampler that does not exist")))?;
+                let sampler = def.samplers.get(channel.sampler).ok_or_else(|| {
+                    format_err(format!("animation {i} uses a sampler that does not exist"))
+                })?;
                 let interpolation = match sampler.interpolation.as_deref() {
                     None | Some("LINEAR") => Interpolation::Linear,
                     Some("STEP") => Interpolation::Step,
                     Some("CUBICSPLINE") => Interpolation::CubicSpline,
-                    Some(other) => return Err(format_err(format!("unknown interpolation {other:?}"))),
+                    Some(other) => {
+                        return Err(format_err(format!("unknown interpolation {other:?}")));
+                    }
                 };
                 let times = doc.accessor(sampler.input)?;
                 let values = doc.accessor(sampler.output)?;
                 if times.count == 0 {
                     continue;
                 }
-                let parts = if interpolation == Interpolation::CubicSpline { 3 } else { 1 };
+                let parts = if interpolation == Interpolation::CubicSpline {
+                    3
+                } else {
+                    1
+                };
                 let width = match path {
                     Path::Translation | Path::Scale => 3,
                     Path::Rotation => 4,
@@ -398,7 +413,11 @@ impl Model {
             }
             if duration > 0.0 && !channels.is_empty() {
                 clips.push(Clip {
-                    name: def.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Animation {}", i + 1)),
+                    name: def
+                        .name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("Animation {}", i + 1)),
                     duration,
                     channels,
                 });
@@ -455,12 +474,15 @@ impl Model {
         let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
         for &n in &self.order {
             let node = &self.nodes[n];
-            let Some(mesh_index) = node.mesh else { continue };
+            let Some(mesh_index) = node.mesh else {
+                continue;
+            };
             let mesh = &self.meshes[mesh_index];
             if mesh.primitives.is_empty() {
                 continue;
             }
-            let skinned = node.skin.is_some() && mesh.primitives.iter().any(|p| !p.joints.is_empty());
+            let skinned =
+                node.skin.is_some() && mesh.primitives.iter().any(|p| !p.joints.is_empty());
             let morphing = mesh.primitives.iter().any(|p| !p.morphs.is_empty());
             let deformed = skinned || morphing;
             let single = mesh.primitives.len() == 1;
@@ -480,7 +502,11 @@ impl Model {
                     None => Key::Own(n),
                 }
             } else if morphing {
-                if single { Key::Parent(node.parent) } else { Key::Own(n) }
+                if single {
+                    Key::Parent(node.parent)
+                } else {
+                    Key::Own(n)
+                }
             } else if single && !animated.contains(&n) {
                 let local = math::from_trs(node.translation, node.rotation, node.scale);
                 Key::Place(node.parent, local.iter().map(|v| v.to_bits()).collect())
@@ -540,7 +566,8 @@ impl Model {
                     for &t in &prim.triangles {
                         triangles.push(t + offset as u32);
                     }
-                    tri_material.extend(std::iter::repeat_n(prim.material, prim.triangles.len() / 3));
+                    tri_material
+                        .extend(std::iter::repeat_n(prim.material, prim.triangles.len() / 3));
                     prims.push(PrimRef {
                         node: m,
                         mesh: mesh_index,
@@ -590,7 +617,9 @@ impl Model {
                     at += 1;
                     let material = prim.material.and_then(|m| self.materials.get(m));
                     let mut rgb = material.map_or([1.0; 3], |m| m.base);
-                    if let (Some(texture), Some(uvs)) = (material.and_then(|m| m.texture.as_ref()), &prim.uvs) {
+                    if let (Some(texture), Some(uvs)) =
+                        (material.and_then(|m| m.texture.as_ref()), &prim.uvs)
+                    {
                         let (mut u, mut v) = (0.0, 0.0);
                         for &i in tri {
                             u += uvs[i as usize * 2] / 3.0;
@@ -612,7 +641,11 @@ impl Model {
                             rgb[k] *= mean[k];
                         }
                     }
-                    colours.push([linear_to_srgb(rgb[0]), linear_to_srgb(rgb[1]), linear_to_srgb(rgb[2])]);
+                    colours.push([
+                        linear_to_srgb(rgb[0]),
+                        linear_to_srgb(rgb[1]),
+                        linear_to_srgb(rgb[2]),
+                    ]);
                     let p = |k: usize| {
                         let i = part.triangles[t * 3 + k] as usize * 3;
                         [positions[i], positions[i + 1], positions[i + 2]]
@@ -663,7 +696,9 @@ impl Model {
                     if !x.weights.is_empty() {
                         x.weights.clone()
                     } else {
-                        x.mesh.map(|m| self.meshes[m].weights.clone()).unwrap_or_default()
+                        x.mesh
+                            .map(|m| self.meshes[m].weights.clone())
+                            .unwrap_or_default()
                     }
                 })
                 .collect(),
@@ -746,7 +781,11 @@ impl Model {
         let start = self.pose(Some(clip), 0.0, None);
         Some(Motion {
             node,
-            start: [start.world[node][3], start.world[node][7], start.world[node][11]],
+            start: [
+                start.world[node][3],
+                start.world[node][7],
+                start.world[node][11],
+            ],
         })
     }
 
@@ -764,7 +803,11 @@ impl Model {
             let weights = &pose.weights[prim_ref.node];
             let node_matrix = math::mul(matrix, &pose.world[prim_ref.node]);
             for v in 0..count {
-                let mut p = [prim.positions[v * 3], prim.positions[v * 3 + 1], prim.positions[v * 3 + 2]];
+                let mut p = [
+                    prim.positions[v * 3],
+                    prim.positions[v * 3 + 1],
+                    prim.positions[v * 3 + 2],
+                ];
                 for (target, delta) in prim.morphs.iter().enumerate() {
                     let w = weights.get(target).copied().unwrap_or(0.0);
                     if w != 0.0 {
@@ -782,7 +825,9 @@ impl Model {
                             if w == 0.0 {
                                 continue;
                             }
-                            let Some(m) = joints.get(prim.joints[v][k]) else { continue };
+                            let Some(m) = joints.get(prim.joints[v][k]) else {
+                                continue;
+                            };
                             let q = math::transform_point(m, p);
                             for a in 0..3 {
                                 sum[a] += w * q[a];
@@ -832,7 +877,11 @@ pub fn stable_id(name: &str) -> String {
         }
     }
     let trimmed = out.trim_matches(|c| c == '_' || c == '-');
-    if trimmed.is_empty() { "part".to_owned() } else { trimmed.to_owned() }
+    if trimmed.is_empty() {
+        "part".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn load_image(
@@ -840,7 +889,11 @@ fn load_image(
     index: usize,
     resolve: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<Texels, String> {
-    let def = doc.root.images.get(index).ok_or("the image does not exist")?;
+    let def = doc
+        .root
+        .images
+        .get(index)
+        .ok_or("the image does not exist")?;
     let bytes: Vec<u8> = match (&def.uri, def.buffer_view) {
         (Some(uri), _) => fetch(uri, resolve).map_err(|e| e.to_string())?,
         (None, Some(view)) => doc.view_bytes(view).map_err(|e| e.to_string())?.to_vec(),
@@ -872,7 +925,9 @@ fn read_primitive(
         None => (0..count as u32).collect(),
     };
     if let Some(&bad) = indices.iter().find(|&&i| i as usize >= count) {
-        return Err(format_err(format!("an index ({bad}) points past the vertices")));
+        return Err(format_err(format!(
+            "an index ({bad}) points past the vertices"
+        )));
     }
     let mut triangles = Vec::new();
     match mode {
@@ -902,7 +957,11 @@ fn read_primitive(
     let uvs = material
         .and_then(|m| materials.get(m))
         .and_then(|m| m.texture.as_ref())
-        .and_then(|t| def.attributes.get(&format!("TEXCOORD_{}", t.uv_set)).or_else(|| def.attributes.get("TEXCOORD_0")))
+        .and_then(|t| {
+            def.attributes
+                .get(&format!("TEXCOORD_{}", t.uv_set))
+                .or_else(|| def.attributes.get("TEXCOORD_0"))
+        })
         .map(|&a| doc.accessor(a))
         .transpose()?
         .filter(|a| a.components == 2 && a.count == count)
@@ -921,10 +980,15 @@ fn read_primitive(
             out
         });
     let (mut joints, mut joint_weights) = (Vec::new(), Vec::new());
-    if let (Some(&j), Some(&w)) = (def.attributes.get("JOINTS_0"), def.attributes.get("WEIGHTS_0")) {
+    if let (Some(&j), Some(&w)) = (
+        def.attributes.get("JOINTS_0"),
+        def.attributes.get("WEIGHTS_0"),
+    ) {
         let (j, w) = (doc.accessor(j)?, doc.accessor(w)?);
         if j.components != 4 || w.components != 4 || j.count != count || w.count != count {
-            return Err(format_err("JOINTS_0 and WEIGHTS_0 must be VEC4 accessors with one entry per vertex"));
+            return Err(format_err(
+                "JOINTS_0 and WEIGHTS_0 must be VEC4 accessors with one entry per vertex",
+            ));
         }
         for v in 0..count {
             joints.push([0, 1, 2, 3].map(|k| j.data[v * 4 + k] as usize));
@@ -937,7 +1001,9 @@ fn read_primitive(
             Some(&a) => {
                 let acc = doc.accessor(a)?;
                 if acc.components != 3 || acc.count != count {
-                    return Err(format_err("a morph target's POSITION does not match the mesh"));
+                    return Err(format_err(
+                        "a morph target's POSITION does not match the mesh",
+                    ));
                 }
                 acc.data
             }

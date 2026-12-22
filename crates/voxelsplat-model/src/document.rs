@@ -344,7 +344,9 @@ impl Document {
             let bytes = match &def.uri {
                 Some(uri) => fetch(uri, resolve)?,
                 None if i == 0 => glb_bin
-                    .ok_or_else(|| format_err("buffer 0 has no uri and the file has no binary chunk"))?
+                    .ok_or_else(|| {
+                        format_err("buffer 0 has no uri and the file has no binary chunk")
+                    })?
                     .to_vec(),
                 None => return Err(format_err(format!("buffer {i} has no data"))),
             };
@@ -393,7 +395,10 @@ impl Document {
         let mut data = vec![0.0; def.count * components];
         if let Some(view_index) = def.buffer_view {
             let (bytes, view) = self.view(view_index)?;
-            let stride = view.byte_stride.filter(|&s| s > 0).unwrap_or(components * size);
+            let stride = view
+                .byte_stride
+                .filter(|&s| s > 0)
+                .unwrap_or(components * size);
             for i in 0..def.count {
                 let at = def.byte_offset + i * stride;
                 for k in 0..components {
@@ -412,8 +417,9 @@ impl Document {
             for n in 0..sparse.count {
                 let at = sparse.indices.byte_offset + n * index_size;
                 let target = read_component(index_bytes, at, sparse.indices.component_type, false)
-                    .ok_or_else(|| format_err("sparse indices run past their buffer view"))?
-                    as usize;
+                    .ok_or_else(|| {
+                    format_err("sparse indices run past their buffer view")
+                })? as usize;
                 if target >= def.count {
                     return Err(format_err("a sparse index is out of range"));
                 }
@@ -421,7 +427,9 @@ impl Document {
                     let at = sparse.values.byte_offset + (n * components + k) * size;
                     data[target * components + k] =
                         read_component(value_bytes, at, def.component_type, def.normalized)
-                            .ok_or_else(|| format_err("sparse values run past their buffer view"))?;
+                            .ok_or_else(|| {
+                                format_err("sparse values run past their buffer view")
+                            })?;
                 }
             }
         }
@@ -487,7 +495,11 @@ fn read_component(bytes: &[u8], at: usize, kind: u32, normalized: bool) -> Optio
         5122 => {
             let s = b(2)?;
             let v = f64::from(i16::from_le_bytes([s[0], s[1]]));
-            if normalized { (v / 32767.0).max(-1.0) } else { v }
+            if normalized {
+                (v / 32767.0).max(-1.0)
+            } else {
+                v
+            }
         }
         5123 => {
             let s = b(2)?;

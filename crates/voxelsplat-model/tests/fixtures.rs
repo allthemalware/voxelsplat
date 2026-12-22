@@ -23,6 +23,9 @@ fn committed_fixtures_match_their_builders() {
             std::fs::write(&path, &bytes).unwrap();
         }
         let committed = std::fs::read(&path).unwrap_or_default();
-        assert!(committed == bytes, "{name} is out of date; run the tests with VOXELSPLAT_WRITE_FIXTURES=1");
+        assert!(
+            committed == bytes,
+            "{name} is out of date; run the tests with VOXELSPLAT_WRITE_FIXTURES=1"
+        );
     }
 }

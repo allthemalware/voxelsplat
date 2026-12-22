@@ -10,7 +10,7 @@ use voxelsplat_contract::{Grid, Part, Scene, TriMesh};
 
 use crate::error::ModelError;
 use crate::math::{self, IDENTITY, Mat4};
-use crate::model::{Model, PartDef, Pose, Motion};
+use crate::model::{Model, Motion, PartDef, Pose};
 use crate::roles::RolePlan;
 use crate::settings::{ClipSettings, FitBy, ModelSettings};
 
@@ -77,10 +77,17 @@ impl Model {
             FitBy::Height => extent[2],
             FitBy::Longest | FitBy::Origin => extent[0].max(extent[1]).max(extent[2]),
         };
-        let scale = if measure > 0.0 { settings.size / measure } else { 1.0 };
+        let scale = if measure > 0.0 {
+            settings.size / measure
+        } else {
+            1.0
+        };
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let place = math::translation(-centre[0] * scale, -centre[1] * scale, -lo[2] * scale);
-        let matrix = math::mul(&math::mul(&place, &math::scaling(scale, scale, scale)), &axes);
+        let matrix = math::mul(
+            &math::mul(&place, &math::scaling(scale, scale, scale)),
+            &axes,
+        );
         let size = [extent[0] * scale, extent[1] * scale, extent[2] * scale];
         Fit {
             matrix,
@@ -172,10 +179,18 @@ pub(crate) fn find_clip(model: &Model, name: &str) -> Result<Option<usize>, Mode
     if name == STILL {
         return Ok(None);
     }
-    let names: Vec<String> = model.clips.iter().map(|c| format!("{:?}", c.name)).collect();
+    let names: Vec<String> = model
+        .clips
+        .iter()
+        .map(|c| format!("{:?}", c.name))
+        .collect();
     Err(ModelError::Settings(format!(
         "the model has no clip {name:?}; its clips are: {}",
-        if names.is_empty() { "none (use \"still\")".to_owned() } else { names.join(", ") }
+        if names.is_empty() {
+            "none (use \"still\")".to_owned()
+        } else {
+            names.join(", ")
+        }
     )))
 }
 
@@ -193,7 +208,11 @@ pub(crate) fn frame_times(duration: f64, options: &ClipSettings) -> (Vec<f64>, f
     (times, n as f64 / duration)
 }
 
-pub(crate) fn sample_run(model: &Model, settings: &ModelSettings, clip_name: &str) -> Result<Run, ModelError> {
+pub(crate) fn sample_run(
+    model: &Model,
+    settings: &ModelSettings,
+    clip_name: &str,
+) -> Result<Run, ModelError> {
     let clip = find_clip(model, clip_name)?;
     let options = settings
         .clips
@@ -210,7 +229,9 @@ pub(crate) fn sample_run(model: &Model, settings: &ModelSettings, clip_name: &st
         Some(c) => frame_times(model.clips[c].duration, &options),
         None => (vec![0.0], f64::from(options.fps)),
     };
-    let motion: Option<Motion> = clip.filter(|_| options.in_place).and_then(|c| model.motion(c));
+    let motion: Option<Motion> = clip
+        .filter(|_| options.in_place)
+        .and_then(|c| model.motion(c));
 
     let mut bakes: Vec<Vec<Bake>> = model.parts.iter().map(|_| Vec::new()).collect();
     let mut baked: Vec<Baked> = Vec::new();
@@ -230,7 +251,15 @@ pub(crate) fn sample_run(model: &Model, settings: &ModelSettings, clip_name: &st
                     mesh: MeshSource::Deformed(positions),
                 }
             } else {
-                rigid(model, part, index, &pose, &fit, &mut bakes[index], &mut baked)
+                rigid(
+                    model,
+                    part,
+                    index,
+                    &pose,
+                    &fit,
+                    &mut bakes[index],
+                    &mut baked,
+                )
             });
         }
         frames.push(parts);
@@ -319,7 +348,9 @@ fn rigid(
         } else {
             linear.iter().map(|&v| (v as f32).to_bits()).collect()
         };
-        let known = bakes.iter().find(|b| b.signature.as_ref() == Some(&signature));
+        let known = bakes
+            .iter()
+            .find(|b| b.signature.as_ref() == Some(&signature));
         id = match known {
             Some(b) => b.id,
             None => {
@@ -374,7 +405,13 @@ impl Run {
 
     /// The scene of one frame. With `meshes` false a rigid part's mesh is left empty
     /// (the caller supplies its voxelization instead).
-    pub(crate) fn scene(&self, model: &Model, settings: &ModelSettings, frame: usize, meshes: bool) -> Scene {
+    pub(crate) fn scene(
+        &self,
+        model: &Model,
+        settings: &ModelSettings,
+        frame: usize,
+        meshes: bool,
+    ) -> Scene {
         let parts = model
             .parts
             .iter()

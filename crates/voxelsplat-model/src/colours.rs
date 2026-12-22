@@ -22,7 +22,11 @@ pub fn srgb_to_linear(byte: u8) -> f64 {
 
 /// Linear light to an sRGB byte.
 pub fn linear_to_srgb(value: f64) -> u8 {
-    let c = if value.is_nan() { 0.0 } else { value.clamp(0.0, 1.0) };
+    let c = if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(0.0, 1.0)
+    };
     let s = if c <= 0.003_130_8 {
         c * 12.92
     } else {
@@ -122,7 +126,11 @@ struct Unique {
 /// `weights` give each triangle's share (its area). Returns the palette and, per
 /// triangle, the index of its entry. Deterministic: the same colours and weights always
 /// give the same palette.
-pub fn cluster(colours: &[[u8; 3]], weights: &[f64], count: usize) -> (Vec<PaletteEntry>, Vec<usize>) {
+pub fn cluster(
+    colours: &[[u8; 3]],
+    weights: &[f64],
+    count: usize,
+) -> (Vec<PaletteEntry>, Vec<usize>) {
     let count = count.max(1);
     let mut by_key: BTreeMap<u32, usize> = BTreeMap::new();
     let mut unique: Vec<Unique> = Vec::new();
@@ -160,7 +168,10 @@ pub fn cluster(colours: &[[u8; 3]], weights: &[f64], count: usize) -> (Vec<Palet
     } else {
         // Farthest-point seeds from the heaviest colour, then weighted k-means in OKLab.
         centres = vec![unique[0].lab];
-        let mut nearest: Vec<f64> = unique.iter().map(|u| distance2(&u.lab, &centres[0])).collect();
+        let mut nearest: Vec<f64> = unique
+            .iter()
+            .map(|u| distance2(&u.lab, &centres[0]))
+            .collect();
         while centres.len() < count {
             let mut best = usize::MAX;
             let mut best_score = -1.0;

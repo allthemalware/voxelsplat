@@ -74,12 +74,7 @@ impl Channel {
             Interpolation::Linear => {
                 let (a, b) = (self.group(key, 0), self.group(key + 1, 0));
                 if rotation {
-                    slerp(
-                        [a[0], a[1], a[2], a[3]],
-                        [b[0], b[1], b[2], b[3]],
-                        f,
-                    )
-                    .to_vec()
+                    slerp([a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]], f).to_vec()
                 } else {
                     a.iter().zip(b).map(|(a, b)| a + (b - a) * f).collect()
                 }
@@ -98,7 +93,9 @@ impl Channel {
                 );
                 let out: Vec<f64> = (0..self.width)
                     .map(|k| {
-                        h00 * v0[k] + h10 * span * out_tangent[k] + h01 * v1[k]
+                        h00 * v0[k]
+                            + h10 * span * out_tangent[k]
+                            + h01 * v1[k]
                             + h11 * span * in_tangent[k]
                     })
                     .collect();
@@ -116,7 +113,12 @@ impl Channel {
 mod tests {
     use super::*;
 
-    fn channel(path: Path, interpolation: Interpolation, width: usize, values: Vec<f64>) -> Channel {
+    fn channel(
+        path: Path,
+        interpolation: Interpolation,
+        width: usize,
+        values: Vec<f64>,
+    ) -> Channel {
         let keys = values.len()
             / width
             / if interpolation == Interpolation::CubicSpline {
@@ -136,7 +138,12 @@ mod tests {
 
     #[test]
     fn step_holds_the_earlier_key() {
-        let c = channel(Path::Translation, Interpolation::Step, 3, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+        let c = channel(
+            Path::Translation,
+            Interpolation::Step,
+            3,
+            vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0],
+        );
         assert_eq!(c.sample(0.99), vec![0.0, 0.0, 0.0]);
         assert_eq!(c.sample(1.0), vec![1.0, 2.0, 3.0]);
         assert_eq!(c.sample(-4.0), vec![0.0, 0.0, 0.0]);
@@ -145,7 +152,12 @@ mod tests {
 
     #[test]
     fn linear_translation_interpolates() {
-        let c = channel(Path::Translation, Interpolation::Linear, 3, vec![0.0, 0.0, 0.0, 2.0, 4.0, 6.0]);
+        let c = channel(
+            Path::Translation,
+            Interpolation::Linear,
+            3,
+            vec![0.0, 0.0, 0.0, 2.0, 4.0, 6.0],
+        );
         assert_eq!(c.sample(0.25), vec![0.5, 1.0, 1.5]);
     }
 
@@ -154,11 +166,22 @@ mod tests {
         let h = std::f64::consts::FRAC_1_SQRT_2;
         // Identity, and the quarter turn about Z written with the opposite sign: the same
         // rotation the other way round, so the short path stays close to the identity.
-        let c = channel(Path::Rotation, Interpolation::Linear, 4, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -h, -h]);
+        let c = channel(
+            Path::Rotation,
+            Interpolation::Linear,
+            4,
+            vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -h, -h],
+        );
         let mid = c.sample(0.5);
         // Halfway to a 90 degree turn is 45 degrees: z = sin(22.5 deg), w = cos(22.5 deg).
-        let (z, w) = (libm::sin(0.125 * std::f64::consts::PI), libm::cos(0.125 * std::f64::consts::PI));
-        assert!((mid[2] - z).abs() < 1e-9 && (mid[3] - w).abs() < 1e-9, "{mid:?}");
+        let (z, w) = (
+            libm::sin(0.125 * std::f64::consts::PI),
+            libm::cos(0.125 * std::f64::consts::PI),
+        );
+        assert!(
+            (mid[2] - z).abs() < 1e-9 && (mid[3] - w).abs() < 1e-9,
+            "{mid:?}"
+        );
         assert!(mid[0].abs() < 1e-12 && mid[1].abs() < 1e-12);
     }
 

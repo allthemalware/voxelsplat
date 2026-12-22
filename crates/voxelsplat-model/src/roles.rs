@@ -62,13 +62,15 @@ pub(crate) fn plan(model: &Model, settings: &RoleSettings) -> RolePlan {
     for part in &model.parts {
         let mut per_triangle = Vec::with_capacity(part.tri_material.len());
         for (t, material) in part.tri_material.iter().enumerate() {
-            let named = material.map(|m| model.materials[m].name.as_str()).and_then(|name| {
-                settings
-                    .materials
-                    .get(name)
-                    .cloned()
-                    .or_else(|| builtin_role(name).map(str::to_owned))
-            });
+            let named = material
+                .map(|m| model.materials[m].name.as_str())
+                .and_then(|name| {
+                    settings
+                        .materials
+                        .get(name)
+                        .cloned()
+                        .or_else(|| builtin_role(name).map(str::to_owned))
+                });
             if named.is_none() {
                 rest_colours.push(part.tri_colour[t]);
                 rest_weights.push(part.tri_area[t]);
@@ -81,7 +83,13 @@ pub(crate) fn plan(model: &Model, settings: &RoleSettings) -> RolePlan {
     // Second pass: group what is left by colour.
     let (palette, assignment) = cluster(&rest_colours, &rest_weights, settings.colour_count);
     let cluster_names: Vec<String> = (0..palette.len())
-        .map(|i| settings.colours.get(i).cloned().unwrap_or_else(|| colour_role(i)))
+        .map(|i| {
+            settings
+                .colours
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| colour_role(i))
+        })
         .collect();
     let mut next = 0;
     let mut colours = BTreeMap::new();
@@ -179,7 +187,10 @@ mod tests {
 
     #[test]
     fn commonest_role_is_the_parts_and_the_rest_are_tabled() {
-        let roles: Vec<String> = ["a", "b", "b", "c", "b"].iter().map(|s| s.to_string()).collect();
+        let roles: Vec<String> = ["a", "b", "b", "c", "b"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let p = part_roles(&roles);
         assert_eq!(p.role, "b");
         assert_eq!(p.table, vec!["a", "c"]);
