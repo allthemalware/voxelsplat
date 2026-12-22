@@ -8,7 +8,10 @@ import sys
 from pathlib import Path
 
 
-ABI_VERSION = 2
+ABI_VERSION = 3
+
+# Order of the images vs_render_scene_passes writes.
+PASS_NAMES = ("color", "normal", "depth", "part_id", "emission")
 
 
 class VoxelSplatError(RuntimeError):
@@ -89,6 +92,16 @@ class Native:
             ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_uint32, ctypes.POINTER(_VsBytes)
         ]
         library.vs_render_scene_png.restype = ctypes.c_int32
+        library.vs_scene_depth_range.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int32)
+        ]
+        library.vs_scene_depth_range.restype = ctypes.c_int32
+        library.vs_render_scene_passes.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(_VsImage)
+        ]
+        library.vs_render_scene_passes.restype = ctypes.c_int32
         library.vs_image_free.argtypes = [ctypes.POINTER(_VsImage)]
         library.vs_image_free.restype = None
         library.vs_bytes_free.argtypes = [ctypes.POINTER(_VsBytes)]
@@ -148,6 +161,42 @@ class Native:
     def render_rgba(self, scene_json: str | bytes) -> tuple[int, int, bytes]:
         width, height, pixels, _ = self.render_frame(scene_json)
         return width, height, pixels
+
+    def depth_range(self, scene_json: str | bytes) -> tuple[float, float] | None:
+        """Camera depth range ``(far, near)`` of the splats a render draws, or None.
+
+        Pass the union of every frame's range to :meth:`render_passes` so an animation
+        shares one depth scale.
+        """
+        buffer, length = self._json_buffer(scene_json)
+        far, near, found = ctypes.c_double(), ctypes.c_double(), ctypes.c_int32()
+        self._check(self._lib.vs_scene_depth_range(
+            buffer, length, ctypes.byref(far), ctypes.byref(near), ctypes.byref(found)))
+        return (far.value, near.value) if found.value else None
+
+    def render_passes(
+        self, scene_json: str | bytes, depth_range: tuple[float, float] | None = None
+    ) -> dict[str, tuple[int, int, bytes, tuple[int, int]]]:
+        """Render every pass; return ``{name: (width, height, rgba, origin)}`` keyed by
+        :data:`PASS_NAMES`.
+
+        Depth is normalized over ``depth_range`` ``(far, near)`` when given, otherwise
+        over this render's own splats.
+        """
+        buffer, length = self._json_buffer(scene_json)
+        images = (_VsImage * len(PASS_NAMES))()
+        range_arg = None if depth_range is None else (ctypes.c_double * 2)(*depth_range)
+        status = self._lib.vs_render_scene_passes(buffer, length, range_arg, images)
+        try:
+            self._check(status)
+            return {
+                name: (int(image.width), int(image.height), ctypes.string_at(image.rgba, image.len),
+                       (int(image.origin_x), int(image.origin_y)))
+                for name, image in zip(PASS_NAMES, images)
+            }
+        finally:
+            for image in images:
+                self._lib.vs_image_free(ctypes.byref(image))
 
     def render_png(self, scene_json: str | bytes, scale: int = 1) -> bytes:
         buffer, length = self._json_buffer(scene_json)

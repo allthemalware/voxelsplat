@@ -11,7 +11,7 @@ from bpy.types import Operator, Panel, PropertyGroup, UIList
 from .blender_scene import build_collection_contract, collection_roles, inspect_collection, settings_palette
 from .contract import unknown_roles
 from .native import load_native
-from .sprite import assemble_sprite_sheet, sidecar_json
+from .sprite import assemble_sprite_sheet, encode_png, sidecar_json
 
 
 def _get_collection(context):
@@ -62,6 +62,11 @@ class VoxelSplatSettings(PropertyGroup):
     rotation_steps: IntProperty(name="Rotation Steps", default=0, min=0, max=255)
     splat_px: IntProperty(name="Splat Pixels", default=2, min=1, max=64)
     outline: BoolProperty(name="Outline", default=True)
+    export_passes: BoolProperty(
+        name="Export Passes", default=False,
+        description="Also write normal, depth, part ID and emission images beside each exported PNG "
+                    "or sprite sheet (name_normal.png and so on); a sheet's depth uses one scale for "
+                    "all its frames")
     snap: EnumProperty(name="Snap", items=[
         ("nearest", "Nearest", "Round halves away from zero (the original rule)"),
         ("stable", "Stable",
@@ -163,6 +168,11 @@ class VOXELSPLAT_OT_export_png(_RenderOperator, Operator):
             path = Path(bpy.path.abspath(self.filepath))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(bytes(png))
+            if context.scene.voxelsplat_settings.export_passes:
+                passes = native.render_passes(payload)
+                for name, suffix in PASS_FILES:
+                    width, height, rgba, _ = passes[name]
+                    _pass_path(path, suffix).write_bytes(encode_png(width, height, rgba))
             self.report_warnings(warnings)
             self.report({"INFO"}, f"Exported {path}")
             return {"FINISHED"}
@@ -177,19 +187,40 @@ class VOXELSPLAT_OT_export_png(_RenderOperator, Operator):
         return {"RUNNING_MODAL"}
 
 
-def _render_frame(context, native, frame_number):
-    """Renders one scene frame; returns ((width, height, rgba, origin), warnings)."""
+# (pass name from the native renderer, file name suffix), as the command-line tool names them.
+PASS_FILES = (("normal", "normal"), ("depth", "depth"), ("part_id", "id"), ("emission", "emission"))
+
+
+def _pass_path(output, suffix):
+    return output.with_name(f"{output.stem}_{suffix}.png")
+
+
+def _frame_payload(context, frame_number):
+    """Scene JSON of one frame; returns (payload, warnings)."""
     context.scene.frame_set(frame_number)
     context.view_layer.update()
     contract, errors, warnings = _contract(context)
     if errors:
         raise ValueError(f"Frame {frame_number}: {'; '.join(errors)}")
-    payload = json.dumps(contract, allow_nan=False, separators=(",", ":"))
+    return json.dumps(contract, allow_nan=False, separators=(",", ":")), warnings
+
+
+def _render_frame(context, native, frame_number):
+    """Renders one scene frame; returns ((width, height, rgba, origin), warnings)."""
+    payload, warnings = _frame_payload(context, frame_number)
     width, height, rgba, origin = native.render_frame(payload)
     return (int(width), int(height), bytes(rgba), origin), warnings
 
 
-def _write_sheet(context, frames, output):
+def _depth_union(ranges):
+    """The smallest (far, near) covering every frame's range; None when no frame draws."""
+    found = [r for r in ranges if r is not None]
+    if not found:
+        return None
+    return min(r[0] for r in found), max(r[1] for r in found)
+
+
+def _write_sheet(context, frames, output, pass_frames=None):
     scene = context.scene
     settings = scene.voxelsplat_settings
     fps = scene.render.fps / scene.render.fps_base
@@ -200,6 +231,11 @@ def _write_sheet(context, frames, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(png)
     output.with_suffix(".json").write_text(sidecar_json(sidecar), encoding="utf-8")
+    # Every pass of a frame has the colour frame's size and origin, so the sheets line up
+    # and share the colour sheet's sidecar.
+    for name, suffix in PASS_FILES if pass_frames else ():
+        png, _ = assemble_sprite_sheet([passes[name] for passes in pass_frames], grid, fps)
+        _pass_path(output, suffix).write_bytes(png)
     return output
 
 
@@ -239,11 +275,33 @@ class VOXELSPLAT_OT_export_sprite_sheet_run(Operator):
         self.frames = []
         self.warnings = []
         self.done = False
+        # With passes, every frame's scene and depth range is gathered first, so all
+        # frames can then be rendered on one depth scale.
+        self.passes = scene.voxelsplat_settings.export_passes
+        self.payloads = []
+        self.ranges = []
+        self.pass_frames = []
 
     def _step(self, context):
-        frame, warnings = _render_frame(context, self.native, self.numbers[len(self.frames)])
-        self.frames.append(frame)
-        self.warnings.extend(warnings)
+        if not self.passes:
+            frame, warnings = _render_frame(context, self.native, self.numbers[len(self.frames)])
+            self.frames.append(frame)
+            self.warnings.extend(warnings)
+        elif len(self.payloads) < len(self.numbers):
+            payload, warnings = _frame_payload(context, self.numbers[len(self.payloads)])
+            self.payloads.append(payload)
+            self.ranges.append(self.native.depth_range(payload))
+            self.warnings.extend(warnings)
+        else:
+            passes = self.native.render_passes(self.payloads[len(self.frames)], _depth_union(self.ranges))
+            self.frames.append(passes["color"])
+            self.pass_frames.append(passes)
+
+    def _progress(self):
+        """(steps done, total steps)."""
+        if not self.passes:
+            return len(self.frames), len(self.numbers)
+        return len(self.payloads) + len(self.frames), 2 * len(self.numbers)
 
     def _end(self, context):
         wm = context.window_manager
@@ -257,7 +315,7 @@ class VOXELSPLAT_OT_export_sprite_sheet_run(Operator):
 
     def _finish(self, context):
         try:
-            output = _write_sheet(context, self.frames, self.filepath)
+            output = _write_sheet(context, self.frames, self.filepath, self.pass_frames)
         finally:
             self._end(context)
         for message in dict.fromkeys(self.warnings):
@@ -287,18 +345,20 @@ class VOXELSPLAT_OT_export_sprite_sheet_run(Operator):
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         wm = context.window_manager
-        wm.progress_begin(0, len(self.numbers))
+        wm.progress_begin(0, self._progress()[1])
         self._timer = wm.event_timer_add(0.01, window=context.window)
         wm.modal_handler_add(self)
         self._status(context)
         return {"RUNNING_MODAL"}
 
     def _status(self, context):
-        done, total = len(self.frames), len(self.numbers)
-        context.window_manager.progress_update(done)
-        context.workspace.status_text_set(
-            f"VoxelSplat: rendering frame {min(done + 1, total)} of {total}  (Esc to cancel)"
-        )
+        context.window_manager.progress_update(self._progress()[0])
+        total = len(self.numbers)
+        if self.passes and len(self.payloads) < total:
+            doing = f"preparing frame {len(self.payloads) + 1} of {total}"
+        else:
+            doing = f"rendering frame {min(len(self.frames) + 1, total)} of {total}"
+        context.workspace.status_text_set(f"VoxelSplat: {doing}  (Esc to cancel)")
         if context.area:
             context.area.tag_redraw()
 
@@ -403,6 +463,7 @@ class VOXELSPLAT_PT_panel(Panel):
         row.operator("voxelsplat.render_preview")
         layout.operator("voxelsplat.export_png")
         layout.operator("voxelsplat.export_sprite_sheet")
+        layout.prop(settings, "export_passes")
         image = getattr(context.scene, "voxelsplat_preview_image", None)
         if image:
             layout.template_ID(context.scene, "voxelsplat_preview_image", open="image.open")

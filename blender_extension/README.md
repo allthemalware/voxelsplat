@@ -63,6 +63,13 @@ on the scene origin, so parts that do not move stay still from frame to frame,
 and cells are just large enough to hold every frame. The original Blender frame
 is restored after sprite export.
 
+Tick **Export Passes** to also write the normal, depth, part ID and emission
+images beside an exported PNG or sprite sheet, named like `sheet_normal.png`,
+`sheet_depth.png`, `sheet_id.png` and `sheet_emission.png` (the same names as the
+command-line tool). Pass sheets line up with the colour sheet and use its
+sidecar. A sheet's depth uses one scale for all its frames, so a part keeps its
+grey while others move.
+
 Sprite sheet export shows a progress bar and status-bar text, and Esc cancels
 it. The Image Editor shows the preview in the same colours as the exported PNGs,
 whatever the scene's view transform (for example AgX).

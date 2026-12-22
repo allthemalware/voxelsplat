@@ -4,7 +4,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from voxelsplat_native import ABI_VERSION, VoxelSplatError, load
+from voxelsplat_native import ABI_VERSION, PASS_NAMES, VoxelSplatError, load
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -142,6 +142,32 @@ class NativeTests(unittest.TestCase):
         for _ in range(200):
             width, height, pixels = self.native.render_rgba(self.scene_bytes)
             self.assertEqual(len(pixels), width * height * 4)
+
+    def test_passes_share_the_colour_frame_and_a_given_depth_range(self):
+        width, height, pixels, origin = self.native.render_frame(self.scene_bytes)
+        passes = self.native.render_passes(self.scene_bytes)
+        self.assertEqual(tuple(passes), PASS_NAMES)
+        self.assertEqual(passes["color"], (width, height, pixels, origin))
+        for name in PASS_NAMES:
+            self.assertEqual(passes[name][0:2], (width, height))
+            self.assertEqual(passes[name][3], origin)
+
+        def greys(depth_pixels):
+            return [depth_pixels[i] for i in range(0, len(depth_pixels), 4) if depth_pixels[i + 3] == 255]
+
+        own = greys(passes["depth"][2])
+        self.assertEqual(max(own), 255)  # the farthest splats are hidden, so no 1 here
+        far, near = self.native.depth_range(self.scene_bytes)
+        self.assertLess(far, near)
+        # Its own range gives the same depth; a range twice as deep keeps it mid-grey.
+        self.assertEqual(self.native.render_passes(self.scene_bytes, (far, near))["depth"], passes["depth"])
+        span = near - far
+        wide = greys(self.native.render_passes(self.scene_bytes, (far - span / 2, near + span / 2))["depth"][2])
+        self.assertTrue(all(64 <= grey <= 192 for grey in wide))
+
+        with self.assertRaises(VoxelSplatError) as error:
+            self.native.render_passes(self.scene_bytes, (float("nan"), 1.0))
+        self.assertEqual(error.exception.status, 1)
 
 
 if __name__ == "__main__":

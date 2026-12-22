@@ -75,7 +75,8 @@ the drawn splats of the render, or of all frames together for `sheet --passes`, 
 a part keeps its grey while others move; `part_id` stores `part_index + 1` in red (low)
 and green (high); `emission` holds the unshaded palette colour of `emissive` and
 `style` splats and is black elsewhere. They are opaque only where an ink splat
-is visible.
+is visible. In Blender, **Export Passes** writes the same images beside an exported PNG or
+sprite sheet.
 
 ## Development
 

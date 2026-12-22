@@ -1,6 +1,7 @@
 """Headless integration smoke test; run with Blender's bundled Python."""
 
 import json
+import struct
 import os
 import sys
 import tempfile
@@ -167,6 +168,8 @@ def check_operator(collection):
             output = Path(output_dir) / "op.png"
             assert bpy.ops.voxelsplat.export_sprite_sheet_run("EXEC_DEFAULT", filepath=str(output)) == {"FINISHED"}
             assert json.loads(output.with_suffix(".json").read_text())["frame_count"] == 3
+            assert not Path(output_dir, "op_depth.png").exists(), "passes are off by default"
+            check_pass_export(scene, Path(output_dir))
         assert scene.frame_current == 2, "frame must be restored"
         assert bpy.ops.voxelsplat.render_preview() == {"FINISHED"}
         image = bpy.data.images["VoxelSplat Preview"]
@@ -186,6 +189,44 @@ def check_operator(collection):
     finally:
         voxelsplat.unregister()
     print("PASS sprite sheet operator and preview image")
+
+
+def png_size(path):
+    return struct.unpack(">II", path.read_bytes()[16:24])
+
+
+def check_pass_export(scene, folder):
+    """Export Passes writes a sheet per pass beside the colour sheet, all on one depth scale."""
+    import voxelsplat
+
+    settings = scene.voxelsplat_settings
+    settings.export_passes = True
+    current = scene.frame_current
+    try:
+        sheet = folder / "passes.png"
+        assert bpy.ops.voxelsplat.export_sprite_sheet_run("EXEC_DEFAULT", filepath=str(sheet)) == {"FINISHED"}
+        assert scene.frame_current == current, "frame must be restored"
+        for suffix in ("normal", "depth", "id", "emission"):
+            assert png_size(folder / f"passes_{suffix}.png") == png_size(sheet), suffix
+        assert not (folder / "passes_depth.json").exists(), "the colour sheet's sidecar serves every pass"
+
+        # The depth sheet is the frames rendered over the union of their depth ranges.
+        native = voxelsplat.ui.load_native()
+        payloads = [voxelsplat.ui._frame_payload(bpy.context, n)[0] for n in (1, 2, 3)]
+        union = voxelsplat.ui._depth_union([native.depth_range(p) for p in payloads])
+        frames = [native.render_passes(p, union)["depth"] for p in payloads]
+        png, _ = assemble_sprite_sheet(frames, {}, 24)
+        assert (folder / "passes_depth.png").read_bytes() == png, "depth must share one scale"
+
+        scene.frame_set(current)
+        single = folder / "single.png"
+        assert bpy.ops.voxelsplat.export_png(filepath=str(single)) == {"FINISHED"}
+        for suffix in ("normal", "depth", "id", "emission"):
+            assert png_size(folder / f"single_{suffix}.png") == png_size(single), suffix
+    finally:
+        settings.export_passes = False
+        scene.frame_set(current)
+    print("PASS pass export beside PNGs and sprite sheets")
 
 
 def check_palette_operators(scene, collection):

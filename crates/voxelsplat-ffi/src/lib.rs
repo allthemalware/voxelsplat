@@ -18,7 +18,11 @@ use std::{
 };
 
 use voxelsplat_contract::Scene;
-use voxelsplat_core::{png_io, render::render_frame, scene::build_voxel_scene};
+use voxelsplat_core::{
+    png_io,
+    render::{DepthRange, Image, depth_range, render_frame, render_passes_with_depth},
+    scene::build_voxel_scene,
+};
 
 pub const VS_OK: i32 = 0;
 pub const VS_INVALID_ARGUMENT: i32 = 1;
@@ -27,7 +31,10 @@ pub const VS_VALIDATION_ERROR: i32 = 3;
 pub const VS_BUILD_ERROR: i32 = 4;
 pub const VS_RENDER_ERROR: i32 = 5;
 pub const VS_INTERNAL_PANIC: i32 = 99;
-pub const VS_ABI_VERSION: u32 = 2;
+pub const VS_ABI_VERSION: u32 = 3;
+/// Number of images `vs_render_scene_passes` writes: colour, normal, depth, part ID
+/// and emission, in that order.
+pub const VS_PASS_COUNT: usize = 5;
 
 #[repr(C)]
 #[derive(Debug, Default)]
@@ -105,7 +112,21 @@ fn built_scene(scene: &Scene) -> Result<voxelsplat_core::scene::VoxelScene, (i32
     build_voxel_scene(scene).map_err(|error| (VS_BUILD_ERROR, error.to_string()))
 }
 
-/// Returns the ABI version, currently 2.
+fn vs_image(image: Image, origin: [i32; 2]) -> VsImage {
+    let (width, height) = (image.width, image.height);
+    let rgba = image.rgba.into_boxed_slice();
+    let len = rgba.len();
+    VsImage {
+        width,
+        height,
+        rgba: Box::into_raw(rgba).cast::<u8>(),
+        len,
+        origin_x: origin[0],
+        origin_y: origin[1],
+    }
+}
+
+/// Returns the ABI version, currently 3.
 #[unsafe(no_mangle)]
 pub extern "C" fn vs_abi_version() -> u32 {
     match catch_unwind(|| VS_ABI_VERSION) {
@@ -176,24 +197,8 @@ pub unsafe extern "C" fn vs_render_scene_json(
         let voxel_scene = built_scene(&scene)?;
         let frame = render_frame(&voxel_scene, &scene.render_settings())
             .map_err(|error| (VS_RENDER_ERROR, error.to_string()))?;
-        let [origin_x, origin_y] = frame.origin;
-        let image = frame.image;
-        let width = image.width;
-        let height = image.height;
-        let rgba = image.rgba.into_boxed_slice();
-        let len = rgba.len();
-        let rgba = Box::into_raw(rgba).cast::<u8>();
         // SAFETY: out was checked non-null and is writable for this call.
-        unsafe {
-            out.write(VsImage {
-                width,
-                height,
-                rgba,
-                len,
-                origin_x,
-                origin_y,
-            })
-        };
+        unsafe { out.write(vs_image(frame.image, frame.origin)) };
         Ok(())
     })
     .map_or_else(|status| status, |_| VS_OK)
@@ -242,7 +247,115 @@ pub unsafe extern "C" fn vs_render_scene_png(
     .map_or_else(|status| status, |_| VS_OK)
 }
 
-/// Frees an image buffer returned by `vs_render_scene_json` and zeroes it.
+/// Writes the camera depth range of the splats a render of the scene would draw.
+///
+/// `*out_found` is 1 and `*out_far`/`*out_near` hold the range when the render
+/// draws anything; otherwise `*out_found` is 0 and both depths are 0. Pass the
+/// union of every frame's range to `vs_render_scene_passes` so an animation shares
+/// one depth scale.
+///
+/// # Safety
+/// `json` must point to `json_len` readable bytes, and the three output pointers
+/// must be non-null and writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vs_scene_depth_range(
+    json: *const u8,
+    json_len: usize,
+    out_far: *mut f64,
+    out_near: *mut f64,
+    out_found: *mut i32,
+) -> i32 {
+    complete(|| {
+        if out_far.is_null() || out_near.is_null() || out_found.is_null() {
+            return Err((VS_INVALID_ARGUMENT, "output pointer is null".to_owned()));
+        }
+        // SAFETY: the C caller promises writable storage for all three non-null pointers.
+        unsafe {
+            out_far.write(0.0);
+            out_near.write(0.0);
+            out_found.write(0);
+        }
+        let scene = parse_scene(json, json_len)?;
+        validate_scene(&scene)?;
+        let voxel_scene = built_scene(&scene)?;
+        let range = depth_range(&voxel_scene, &scene.render_settings())
+            .map_err(|error| (VS_RENDER_ERROR, error.to_string()))?;
+        if let Some(range) = range {
+            // SAFETY: as above.
+            unsafe {
+                out_far.write(range.far);
+                out_near.write(range.near);
+                out_found.write(1);
+            }
+        }
+        Ok(())
+    })
+    .map_or_else(|status| status, |_| VS_OK)
+}
+
+/// Renders every pass of a scene into `VS_PASS_COUNT` Rust-owned images: colour,
+/// normal, depth, part ID and emission, in that order, all of one size and origin.
+///
+/// `depth_range` is null, so depth is normalized over this render's own splats, or
+/// points to two finite doubles `{far, near}` from `vs_scene_depth_range`; depths
+/// outside it clamp to grey 1 or 255. Free each image with `vs_image_free`. On
+/// failure every image is zeroed.
+///
+/// # Safety
+/// `json` must point to `json_len` readable bytes, a non-null `depth_range` to two
+/// readable doubles, and non-null `out` to `VS_PASS_COUNT` writable `VsImage`s
+/// holding no buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vs_render_scene_passes(
+    json: *const u8,
+    json_len: usize,
+    depth_range: *const f64,
+    out: *mut VsImage,
+) -> i32 {
+    complete(|| {
+        if out.is_null() {
+            return Err((
+                VS_INVALID_ARGUMENT,
+                "output image pointer is null".to_owned(),
+            ));
+        }
+        for index in 0..VS_PASS_COUNT {
+            // SAFETY: the C caller promises VS_PASS_COUNT writable images at out.
+            unsafe { out.add(index).write(VsImage::default()) };
+        }
+        let range = if depth_range.is_null() {
+            None
+        } else {
+            // SAFETY: the C caller promises two readable doubles when non-null.
+            let [far, near] = unsafe { [*depth_range, *depth_range.add(1)] };
+            if !far.is_finite() || !near.is_finite() {
+                return Err((VS_INVALID_ARGUMENT, "depth range must be finite".to_owned()));
+            }
+            Some(DepthRange { far, near })
+        };
+        let scene = parse_scene(json, json_len)?;
+        validate_scene(&scene)?;
+        let voxel_scene = built_scene(&scene)?;
+        let passes = render_passes_with_depth(&voxel_scene, &scene.render_settings(), range)
+            .map_err(|error| (VS_RENDER_ERROR, error.to_string()))?;
+        let images = [
+            passes.color,
+            passes.normal,
+            passes.depth,
+            passes.part_id,
+            passes.emission,
+        ];
+        for (index, image) in images.into_iter().enumerate() {
+            // SAFETY: as above.
+            unsafe { out.add(index).write(vs_image(image, passes.origin)) };
+        }
+        Ok(())
+    })
+    .map_or_else(|status| status, |_| VS_OK)
+}
+
+/// Frees an image buffer returned by `vs_render_scene_json` or `vs_render_scene_passes`
+/// and zeroes it.
 ///
 /// # Safety
 /// `image` must be null or point to writable storage containing either a
@@ -263,7 +376,7 @@ pub unsafe extern "C" fn vs_image_free(image: *mut VsImage) {
         };
         if !rgba.is_null() {
             // SAFETY: this exact pointer/length pair originated from
-            // Box<[u8]>::into_raw in vs_render_scene_json and is freed once here.
+            // Box<[u8]>::into_raw in vs_image and is freed once here.
             unsafe { drop(Box::from_raw(ptr::slice_from_raw_parts_mut(rgba, len))) };
         }
     }));
@@ -354,6 +467,8 @@ mod tests {
             "vs_validate_scene_json",
             "vs_render_scene_json",
             "vs_render_scene_png",
+            "vs_scene_depth_range",
+            "vs_render_scene_passes",
             "vs_image_free",
             "vs_bytes_free",
             "vs_last_error_message",
@@ -422,6 +537,94 @@ mod tests {
             assert_eq!([image.origin_x, image.origin_y], frame.origin);
             vs_image_free(&mut image);
             assert_eq!((image.origin_x, image.origin_y), (0, 0));
+        }
+    }
+
+    #[test]
+    fn passes_match_the_core_renderer_and_honour_a_depth_range() {
+        use voxelsplat_core::render::render_passes;
+        let trap = include_bytes!("../../../fixtures/trap.scene.json");
+        let scene: Scene = serde_json::from_slice(trap).unwrap();
+        let built = build_voxel_scene(&scene).unwrap();
+        let settings = scene.render_settings();
+        let expected = render_passes(&built, &settings).unwrap();
+        unsafe {
+            let (mut far, mut near, mut found) = (0.0, 0.0, 0);
+            assert_eq!(
+                vs_scene_depth_range(trap.as_ptr(), trap.len(), &mut far, &mut near, &mut found),
+                VS_OK
+            );
+            let range = depth_range(&built, &settings).unwrap().unwrap();
+            assert_eq!((found, far, near), (1, range.far, range.near));
+
+            let mut images: [VsImage; VS_PASS_COUNT] = Default::default();
+            assert_eq!(
+                vs_render_scene_passes(trap.as_ptr(), trap.len(), ptr::null(), images.as_mut_ptr()),
+                VS_OK
+            );
+            let wanted = [
+                &expected.color,
+                &expected.normal,
+                &expected.depth,
+                &expected.part_id,
+                &expected.emission,
+            ];
+            for (image, want) in images.iter_mut().zip(wanted) {
+                assert_eq!((image.width, image.height), (want.width, want.height));
+                assert_eq!(slice::from_raw_parts(image.rgba, image.len), &want.rgba[..]);
+                assert_eq!([image.origin_x, image.origin_y], expected.origin);
+                vs_image_free(image);
+            }
+
+            // A range twice as deep, centred the same, squeezes the greys towards the middle.
+            let span = near - far;
+            let wide = [far - span / 2.0, near + span / 2.0];
+            assert_eq!(
+                vs_render_scene_passes(
+                    trap.as_ptr(),
+                    trap.len(),
+                    wide.as_ptr(),
+                    images.as_mut_ptr()
+                ),
+                VS_OK
+            );
+            let depth = slice::from_raw_parts(images[2].rgba, images[2].len);
+            let greys: Vec<u8> = depth
+                .chunks(4)
+                .filter(|p| p[3] == 255)
+                .map(|p| p[0])
+                .collect();
+            assert!(!greys.is_empty());
+            assert!(greys.iter().all(|&g| (64..=192).contains(&g)), "{greys:?}");
+            for image in &mut images {
+                vs_image_free(image);
+            }
+
+            let bad = [f64::NAN, 1.0];
+            assert_eq!(
+                vs_render_scene_passes(
+                    trap.as_ptr(),
+                    trap.len(),
+                    bad.as_ptr(),
+                    images.as_mut_ptr()
+                ),
+                VS_INVALID_ARGUMENT
+            );
+            assert!(images.iter().all(|image| image.rgba.is_null()));
+            assert_eq!(
+                vs_render_scene_passes(trap.as_ptr(), trap.len(), ptr::null(), ptr::null_mut()),
+                VS_INVALID_ARGUMENT
+            );
+            assert_eq!(
+                vs_scene_depth_range(
+                    trap.as_ptr(),
+                    trap.len(),
+                    ptr::null_mut(),
+                    &mut near,
+                    &mut found
+                ),
+                VS_INVALID_ARGUMENT
+            );
         }
     }
 }

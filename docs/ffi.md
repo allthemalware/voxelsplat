@@ -2,7 +2,7 @@
 
 `voxelsplat-ffi` builds a `cdylib`/`rlib` with a narrow C interface. The
 hand-maintained header is `crates/voxelsplat-ffi/include/voxelsplat.h`.
-`vs_abi_version()` currently returns `2`; `vs_version()` returns a static,
+`vs_abi_version()` currently returns `3`; `vs_version()` returns a static,
 NUL-terminated crate version string.
 
 ## Status codes
@@ -25,10 +25,10 @@ clears the current thread's message.
 
 ## Buffer ownership
 
-`vs_render_scene_json` and `vs_render_scene_png` write into caller-provided
-output structs. On success the library allocates their buffers as Rust boxed
-slices; callers must release them only with `vs_image_free` and `vs_bytes_free`,
-respectively. These functions zero their struct after freeing, accept a null
+`vs_render_scene_json`, `vs_render_scene_passes` and `vs_render_scene_png` write
+into caller-provided output structs. On success the library allocates their
+buffers as Rust boxed slices; callers must release them only with `vs_image_free`
+(both image functions) and `vs_bytes_free`, respectively. These functions zero their struct after freeing, accept a null
 struct pointer, and can safely be called repeatedly on an already-zeroed struct.
 Do not change the returned pointer or length before freeing, use C `free`, or
 retain the buffer after its matching free. Initialize output structs before use
@@ -48,7 +48,23 @@ corner, where the scene origin projects; it may lie outside the image. Each
 image is cropped to its content, so align animation frames on this point rather
 than centring them.
 
+## Auxiliary passes
+
+`vs_render_scene_passes(json, len, depth_range, out)` fills `VS_PASS_COUNT` (5)
+images in the order colour, normal, depth, part ID, emission (`VS_PASS_COLOR`
+through `VS_PASS_EMISSION`). They share one size and origin, and encode the passes
+as described in the readme. On failure all five are zeroed.
+
+Depth is grey 1..=255, nearest brightest. With a null `depth_range` it is
+normalized over the render's own splats. To give an animation one depth scale,
+call `vs_scene_depth_range(json, len, &far, &near, &found)` for every frame,
+take the smallest `far` and largest `near` of the frames where `found` is 1, and
+pass `{far, near}` to each frame's `vs_render_scene_passes`; depths outside it
+clamp. The range must be finite, or the call returns status 1.
+
 ### ABI history
 
+- 3: added `vs_scene_depth_range` and `vs_render_scene_passes`; earlier functions
+  are unchanged.
 - 2: `VsImage` gained `origin_x` and `origin_y` after `len`.
 - 1: first version.
