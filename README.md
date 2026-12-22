@@ -129,6 +129,13 @@ cargo run -p voxelsplat-cli -- model trap.glb --settings trap.settings.json -o s
 Settings (facing, size, roles, strike parts, clips, views, passes and the render
 look) and the conventions for models made in Blender are in `docs/model.md`.
 
+## In Godot
+
+`crates/voxelsplat-godot` is a Godot 4.7+ extension (an addon, `addons/voxelsplat/`) that
+loads a glTF model from bytes and renders its clips to `Image`s per pass, plus the
+sidecar, on worker threads, so a game can make its sprite sheets when a level loads.
+See `docs/godot.md`.
+
 ## Command line
 
 ```sh
@@ -181,7 +188,7 @@ one section overlaps another. `fixtures/trap_looks.scene.json` uses all of them;
 The workspace holds the scene contract (`crates/voxelsplat-contract`), the CPU
 renderer (`-core`), the CLI (`-cli`), the C interface (`-ffi`, see
 `docs/ffi.md`) and its Python bridge (`python/`), the WebAssembly interface
-(`-wasm`), the Blender extension (`blender_extension/`) and the web page
+(`-wasm`), the Godot extension (`-godot`, see `docs/godot.md`), the Blender extension (`blender_extension/`) and the web page
 (`web/`). The CPU renderer is the visual authority for exports.
 
 ```sh

@@ -115,6 +115,15 @@ No mode promises watertight output without topology prerequisites. The validator
 - [x] Load glTF models and render their clips to sheets in Rust (`voxelsplat-model`, CLI `model-info` and `model`; `docs/model.md`), including skinned and morphing meshes, posed every frame.
 - [ ] Consider skinned meshes only after defining how animated deformation maps to stable part-space voxel identities.
 
+## Godot extension
+
+`crates/voxelsplat-godot` wraps `voxelsplat-model` as a GDExtension (godot-rust, `api-4-7`,
+loads in Godot 4.7 and later). A model is loaded from bytes and rendered on a worker thread
+that holds only Rust data; the `Image`s are built on the calling thread when the result is
+taken, so rendering needs no engine threading support. Progress and cancellation work per
+clip because the model renderer reports no finer steps. `.github/workflows/godot.yml` builds
+Linux, Windows, macOS (universal) and Android (arm64, x86_64) libraries and packages the addon.
+
 ## Known limits
 
 - Voxelization memory: each part fills a dense grid over its bounding box plus a

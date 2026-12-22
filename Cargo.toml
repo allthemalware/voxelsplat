@@ -6,6 +6,7 @@ members = [
     "crates/voxelsplat-cli",
     "crates/voxelsplat-ffi",
     "crates/voxelsplat-wasm",
+    "crates/voxelsplat-godot",
 ]
 resolver = "2"
 

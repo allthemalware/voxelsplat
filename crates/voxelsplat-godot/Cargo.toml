@@ -1,0 +1,21 @@
+[package]
+name = "voxelsplat-godot"
+description = "Godot extension that renders glTF models to voxelsplat sprite sheets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "voxelsplat_godot"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The default features generate the engine classes (Image and friends) the extension uses.
+godot = { version = "0.5.6", features = ["api-4-7"] }
+serde.workspace = true
+serde_json.workspace = true
+voxelsplat-contract = { path = "../voxelsplat-contract" }
+voxelsplat-model = { path = "../voxelsplat-model" }

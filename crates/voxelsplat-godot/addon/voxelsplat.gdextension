@@ -1,0 +1,16 @@
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.7
+reloadable = false
+
+[libraries]
+linux.debug.x86_64 = "res://addons/voxelsplat/bin/linux-x86_64/libvoxelsplat_godot.debug.so"
+linux.release.x86_64 = "res://addons/voxelsplat/bin/linux-x86_64/libvoxelsplat_godot.so"
+windows.debug.x86_64 = "res://addons/voxelsplat/bin/windows-x86_64/voxelsplat_godot.debug.dll"
+windows.release.x86_64 = "res://addons/voxelsplat/bin/windows-x86_64/voxelsplat_godot.dll"
+macos.debug = "res://addons/voxelsplat/bin/macos/libvoxelsplat_godot.debug.dylib"
+macos.release = "res://addons/voxelsplat/bin/macos/libvoxelsplat_godot.dylib"
+android.debug.arm64 = "res://addons/voxelsplat/bin/android-arm64/libvoxelsplat_godot.debug.so"
+android.release.arm64 = "res://addons/voxelsplat/bin/android-arm64/libvoxelsplat_godot.so"
+android.debug.x86_64 = "res://addons/voxelsplat/bin/android-x86_64/libvoxelsplat_godot.debug.so"
+android.release.x86_64 = "res://addons/voxelsplat/bin/android-x86_64/libvoxelsplat_godot.so"
