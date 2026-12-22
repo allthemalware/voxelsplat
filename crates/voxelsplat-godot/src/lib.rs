@@ -15,7 +15,7 @@ use godot::prelude::*;
 use serde_json::Value;
 use voxelsplat_model::{ClipSheets, Model};
 
-use convert::{Json, image_dims, lookup, to_json};
+use convert::{Json, image_dims, lookup, relight_sheets, to_json};
 use job::{Worker, parse_settings, render_blocking};
 
 struct VoxelSplatExtension;
@@ -65,6 +65,39 @@ fn image_of(sheet: &voxelsplat_model::Rgba) -> Result<Gd<Image>, String> {
         &PackedByteArray::from(sheet.rgba.as_slice()),
     )
     .ok_or_else(|| "the engine refused the sheet".to_owned())
+}
+
+/// Copies an engine image into the renderer's RGBA8 buffer, converting its format first.
+fn rgba_of(image: &Gd<Image>) -> Result<voxelsplat_model::Rgba, String> {
+    let mut copy = image.duplicate_resource();
+    if copy.is_compressed() {
+        return Err("compressed images cannot be relit".to_owned());
+    }
+    copy.convert(Format::RGBA8);
+    let (width, height) = (copy.get_width(), copy.get_height());
+    if width <= 0 || height <= 0 {
+        return Err("an image is empty".to_owned());
+    }
+    Ok(voxelsplat_model::Rgba {
+        width: width as u32,
+        height: height as u32,
+        rgba: copy.get_data().to_vec(),
+    })
+}
+
+fn relight_images(
+    color: &Gd<Image>,
+    normal: &Gd<Image>,
+    specular: &Gd<Image>,
+    setup_json: &str,
+) -> Result<Gd<Image>, String> {
+    let out = relight_sheets(
+        &rgba_of(color)?,
+        &rgba_of(normal)?,
+        &rgba_of(specular)?,
+        setup_json,
+    )?;
+    image_of(&out)
 }
 
 fn results_to_array(sheets: &[ClipSheets]) -> Result<Array<VarDictionary>, String> {
@@ -162,6 +195,28 @@ impl VoxelSplatModel {
                 .unwrap_or_else(|e| e.into_inner())
                 .as_str(),
         )
+    }
+
+    /// Adds lights to a rendered colour sheet using its normal pass (rendered with
+    /// `normal_space` "screen") and specular pass; see docs/godot.md. Returns null on error;
+    /// the reason is in `last_load_error()`.
+    #[func]
+    fn relight(
+        color: Gd<Image>,
+        normal: Gd<Image>,
+        specular: Gd<Image>,
+        setup_json: GString,
+    ) -> Option<Gd<Image>> {
+        match relight_images(&color, &normal, &specular, &setup_json.to_string()) {
+            Ok(image) => {
+                set_load_error("");
+                Some(image)
+            }
+            Err(e) => {
+                set_load_error(&e);
+                None
+            }
+        }
     }
 
     /// Clips, parts, materials, palette and bounds of the model.

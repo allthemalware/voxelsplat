@@ -9,11 +9,14 @@ pub mod linalg;
 pub mod looks;
 pub mod palette;
 pub mod png_io;
+pub mod relight;
 pub mod render;
 pub mod sat;
 pub mod scene;
 pub mod topology;
 pub mod voxelize;
+
+pub use relight::{RelightLight, RelightSetup, relight};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct GridCoord {

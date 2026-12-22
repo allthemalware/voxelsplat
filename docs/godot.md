@@ -43,6 +43,7 @@ func info() -> Dictionary                                             # clips, p
 func render(settings_json: String, threads: int) -> Array[Dictionary] # blocking; [] on error
 func start_render(settings_json: String, threads: int) -> VoxelSplatJob   # null on bad settings
 func last_error() -> String
+static func relight(color: Image, normal: Image, specular: Image, setup_json: String) -> Image   # null on failure
 func warnings() -> PackedStringArray
 static func version() -> String
 
@@ -115,6 +116,53 @@ The job holds what it needs, so the `VoxelSplatModel` can be dropped once the jo
 started. To build a texture from an entry use
 `ImageTexture.create_from_image(entry["images"]["color"])`; a `CanvasTexture` takes the
 `normal` and `specular` sheets as its normal and specular textures.
+
+## Relighting
+
+A level can add lights the renderer never saw to a sheet that is already rendered.
+`VoxelSplatModel.relight` takes the colour sheet, its `normal` pass (rendered with
+`normal_space: "screen"`) and its `specular` pass, and returns a new RGBA8 colour sheet
+(inputs in other formats are converted). On failure it returns null and the reason is in
+`last_load_error()`. It is static, deterministic and cheap enough to call per frame for a
+small sheet.
+
+```json
+{
+  "frame": [106, 66],
+  "origin": [51, 37],
+  "shininess": 16,
+  "lights": [
+    {"offset": [40, -20, 30], "color": [1.0, 0.7, 0.4], "strength": 1.0, "radius": 120}
+  ]
+}
+```
+
+- `frame` is the size of one cell of the sheet (the sidecar's `frame_size`); the sheet may
+  hold any number of rows and columns of them. `origin` is the model's ground point in
+  cell pixels (the sidecar's `origin`).
+- A light's `offset` is in screen pixels from that point: x right, y down, z towards the
+  viewer. `color` defaults to white and `strength` to 1. A pixel `d` pixels from the light
+  gets `strength * (1 - d / radius)^2`, and nothing at `d >= radius`.
+- Each lit pixel adds `attenuation * color * (max(N.L, 0) * colour + specular *
+  max(N.H, 0)^shininess)`, with `N` the screen normal, `L` the direction to the light and
+  `H` the half vector between `L` and the viewer. `shininess` (default 16) is rounded to a
+  whole number. The specular pass RGB is used as the highlight colour, so matte pixels
+  (transparent black) get no highlight.
+- Pixels without ink in the colour or normal pass (halos, outlines, separation lines)
+  keep their colour, and a setup with no lights returns the input unchanged.
+
+```gdscript
+var setup := JSON.stringify({
+    "frame": sidecar["frame_size"],
+    "origin": sidecar["origin"],
+    "lights": [{"offset": [40, -20, 30], "color": [1.0, 0.7, 0.4], "radius": 120}],
+})
+var lit := VoxelSplatModel.relight(images["color"], images["normal"], images["specular"], setup)
+if lit == null:
+    push_error(VoxelSplatModel.last_load_error())
+else:
+    sprite.texture = ImageTexture.create_from_image(lit)
+```
 
 ## Threading
 

@@ -337,6 +337,7 @@ version = "0.1.0"
 dependencies = [
  "font8x8",
  "png",
+ "serde",
  "serde_json",
  "voxelsplat-contract",
 ]
@@ -358,6 +359,7 @@ dependencies = [
  "serde",
  "serde_json",
  "voxelsplat-contract",
+ "voxelsplat-core",
  "voxelsplat-model",
 ]
 

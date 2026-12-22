@@ -70,7 +70,32 @@ func _init() -> void:
 		OS.delay_msec(5)
 	cancelled.take_result()
 
+	check_relight()
 	finish("")
+
+
+func check_relight() -> void:
+	var color := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	color.fill(Color8(50, 50, 50, 255))
+	var normal := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	normal.fill(Color8(128, 128, 255, 255))
+	var specular := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	specular.fill(Color8(0, 0, 0, 0))
+	var setup := '{"frame": [4, 4], "origin": [2, 2], "lights": [{"offset": [2, 2, 30], "radius": 100}]}'
+	var lit := VoxelSplatModel.relight(color, normal, specular, setup)
+	expect(lit != null, "relight returned an image: " + VoxelSplatModel.last_load_error())
+	if lit != null:
+		expect(lit.get_format() == Image.FORMAT_RGBA8, "relight output is RGBA8")
+		expect(lit.get_width() == 4 and lit.get_height() == 4, "relight output size")
+		expect(lit.get_pixel(2, 2).r8 > 50, "relight brightens the lit pixel")
+		expect(lit.get_pixel(2, 2).a8 == 255, "relight keeps alpha")
+	var rgb := color.duplicate() as Image
+	rgb.convert(Image.FORMAT_RGB8)
+	expect(VoxelSplatModel.relight(rgb, normal, specular, setup) != null, "RGB8 input is converted")
+	var small := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	expect(VoxelSplatModel.relight(color, small, specular, setup) == null, "size mismatch gives null")
+	expect(VoxelSplatModel.last_load_error() != "", "relight failure sets the error")
+	expect(VoxelSplatModel.relight(color, normal, specular, "{") == null, "bad setup gives null")
 
 
 func check_entry(entry: Dictionary) -> void:

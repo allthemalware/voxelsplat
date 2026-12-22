@@ -206,7 +206,8 @@ write the `specular` pass and, with `lighting` on, shade the splat. Without
   example Godot's `CanvasTexture.specular_texture`. It is written only where an ink
   splat is visible, as the other passes; elsewhere, and for matte ink, it is
   transparent black. Roles without an entry are matte. The CLI writes it as
-  `<prefix>_specular.png`.
+  `<prefix>_specular.png`. A game can light a rendered sheet from the `normal` (screen
+  space) and `specular` passes; see "Relighting" in `docs/godot.md`.
 - Lighting: diffuse light is scaled by `1 - metallic`, and each light adds a
   Blinn-Phong highlight in the specular colour (linear, `mix(0.04, role colour,
   metallic) * (1 - roughness)`) towards the camera: `color * irradiance * max(0, n . h)^e / pi`
