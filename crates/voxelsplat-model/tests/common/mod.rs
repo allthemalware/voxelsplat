@@ -199,6 +199,37 @@ pub fn rigid_trap() -> Vec<u8> {
     }))
 }
 
+/// One animated rigid node whose mesh has two primitives: a box in `rust` and a
+/// box in `bone` beside it, turning a quarter about Y over a second.
+pub fn two_material_arm() -> Vec<u8> {
+    let mut b = Builder::default();
+    let (ap, ai) = box_geometry([0.0, 0.0, 0.0], [0.5, 0.1, 0.1]);
+    let (cp, ci) = box_geometry([0.7, 0.0, 0.0], [0.2, 0.2, 0.2]);
+    let (arm_pos, arm_idx) = (b.positions(&ap), b.indices(&ai));
+    let (cap_pos, cap_idx) = (b.positions(&cp), b.indices(&ci));
+    let times = b.floats(&[0.0, 1.0], "SCALAR");
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turns = b.floats(&[0.0, 0.0, 0.0, 1.0, 0.0, h, 0.0, h], "VEC4");
+    b.glb(json!({
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "Arm", "mesh": 0, "translation": [0.0, 0.5, 0.0]}],
+        "meshes": [{"name": "ArmMesh", "primitives": [
+            {"attributes": {"POSITION": arm_pos}, "indices": arm_idx, "material": 0},
+            {"attributes": {"POSITION": cap_pos}, "indices": cap_idx, "material": 1}
+        ]}],
+        "materials": [
+            {"name": "rust", "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.2, 0.1, 1.0]}},
+            {"name": "bone", "pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.9, 0.8, 1.0]}}
+        ],
+        "animations": [{
+            "name": "turn",
+            "samplers": [{"input": times, "output": turns, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}]
+        }]
+    }))
+}
+
 /// A square bar bent by two joints; the upper joint turns 90 degrees about Z.
 pub fn skinned_bar() -> Vec<u8> {
     let mut b = Builder::default();

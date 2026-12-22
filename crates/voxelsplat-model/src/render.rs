@@ -161,11 +161,19 @@ fn render_clip(
     })?;
     let voxel_scenes: Vec<VoxelScene> = parallel_map(frame_count, threads, |f| {
         let scene = run.scene(model, settings, f, false);
-        build_voxel_scene_using(&scene, |index, part| match &run.frames[f][index].mesh {
+        let mut voxel_scene = build_voxel_scene_using(&scene, |index, part| match &run.frames[f][index].mesh {
             MeshSource::Baked(id) => Ok(baked[*id].clone()),
             MeshSource::Deformed(_) => voxelize(&part.mesh, &scene.grid, scene.topology_mode, DEFAULT_MAX_CELLS),
         })
-        .map_err(render_err)
+        .map_err(render_err)?;
+        // A reused voxelization carries its cells' role indices but the frame scene left
+        // the mesh (and with it the role table) out, so give each part its table back.
+        for (index, part) in voxel_scene.parts.iter_mut().enumerate() {
+            if part.role_table.is_empty() {
+                part.role_table.clone_from(&run.roles.parts[index].table);
+            }
+        }
+        Ok(voxel_scene)
     })?;
 
     // Every view of every frame, view-major: one row of the sheet per view.

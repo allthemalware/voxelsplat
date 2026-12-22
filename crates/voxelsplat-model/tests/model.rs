@@ -245,6 +245,20 @@ fn facing_turns_the_front_to_plus_x() {
 }
 
 #[test]
+fn a_moving_rigid_part_keeps_every_material_role() {
+    let model = Model::from_glb(&two_material_arm()).unwrap();
+    let s = settings(json!({"clips": [{"name": "turn", "fps": 4, "loop": false}],
+        "render": {"palette": {"rust": [200, 40, 0], "bone": [0, 220, 40]}, "look": {"fleck_light": 0, "fleck_dark": 0}}}));
+    let sheets = render_model(&model, &s, 2).unwrap();
+    let colour = &sheets[0].images["color"];
+    // Both roles are drawn (their shades keep the dominant channel) in every frame of
+    // the sheet, though the voxels were made once and moved.
+    let reddish = colour.rgba.chunks_exact(4).filter(|p| p[3] > 0 && p[0] > 100 && p[1] < 60).count();
+    let greenish = colour.rgba.chunks_exact(4).filter(|p| p[3] > 0 && p[1] > 100 && p[0] < 60).count();
+    assert!(reddish > 0 && greenish > 0, "rust {reddish}, bone {greenish}");
+}
+
+#[test]
 fn origin_fit_keeps_the_model_where_it_was_modelled() {
     let model = Model::from_glb(&tall_box()).unwrap();
     let centred = model.fit(&settings(json!({"size": 2})));
