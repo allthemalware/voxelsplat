@@ -87,6 +87,7 @@ The goal is a tool anyone can use to make art in this style, not only for one ga
 - A **Blender extension** (4.2 or newer): model and animate rigid parts with a few naming conventions, then preview the current frame or export a PNG or sprite sheet.
 - A **deterministic Rust renderer** that writes PNG sprite sheets, metadata and auxiliary maps (normal, depth, part ID, emission). The same input gives the same bytes on every machine and thread count.
 - A **command-line tool** and a **C interface** around that renderer.
+- A **[web page](https://allthemalware.github.io/voxelsplat/)** that turns an animated glTF, FBX or OBJ model into sprite sheets without Blender. It runs the same renderer, compiled to WebAssembly, entirely in the browser (see [web/README.md](web/README.md)).
 
 A live preview window and a faster GPU preview inside Blender are planned; see [PLAN.md](PLAN.md).
 
@@ -95,6 +96,23 @@ Status: early, version 0.1. The scene format is versioned (`docs/format.md`) and
 ## Install the Blender extension
 
 Download the ZIP for your platform from the releases page, then in Blender use Preferences → Get Extensions → Install from Disk. Linux builds are tested in Blender on every change; macOS and Windows builds pass the renderer tests but have not yet been tried inside Blender. See [blender_extension/README.md](blender_extension/README.md) for the workflow, conventions and building from source.
+
+## In the browser
+
+**Try it at <https://allthemalware.github.io/voxelsplat/>.** Your model stays on
+your machine: it is read and rendered in the browser and never uploaded.
+
+To build and serve it yourself:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cd web && npm ci && npm run build && npm run serve   # http://127.0.0.1:8080
+```
+
+Drop a model on the page, pick a clip and render. The page offers the sprite
+sheets with every pass, a sidecar JSON in the Blender extension's sheet format,
+and the frame scenes, which the CLI turns into the same sheets byte for byte.
+`web/dist/` is a static site that can be copied to any web host.
 
 ## Command line
 
@@ -133,8 +151,9 @@ sprite sheet.
 
 The workspace holds the scene contract (`crates/voxelsplat-contract`), the CPU
 renderer (`-core`), the CLI (`-cli`), the C interface (`-ffi`, see
-`docs/ffi.md`), its Python bridge (`python/`) and the Blender extension
-(`blender_extension/`). The CPU renderer is the visual authority for exports.
+`docs/ffi.md`) and its Python bridge (`python/`), the WebAssembly interface
+(`-wasm`), the Blender extension (`blender_extension/`) and the web page
+(`web/`). The CPU renderer is the visual authority for exports.
 
 ```sh
 cargo test --workspace
@@ -142,6 +161,7 @@ cargo build --release -p voxelsplat-ffi
 (cd python && python3 -m unittest)
 (cd blender_extension && python3 -m unittest tests.test_pure)
 python3 blender_extension/build.py
+(cd web && npm ci && npm test)
 blender --background --factory-startup --python-exit-code 1 --python blender_extension/tests/blender_smoke.py
 ```
 

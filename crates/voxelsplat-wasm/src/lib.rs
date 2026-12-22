@@ -1,0 +1,975 @@
+//! WebAssembly interface to the voxelsplat renderer, used by the web app in `web/`.
+//!
+//! The module exports plain functions over its linear memory, so a page needs no
+//! generated bindings. The caller copies input into buffers from `vs_alloc` and frees
+//! them with `vs_free`. Every buffer the module returns starts with its own total
+//! length as a little-endian `u32` (header included), so the caller reads that, copies
+//! what it needs and passes the pointer and length to `vs_free`. A call that fails
+//! returns 0 or a null pointer and leaves a message for `vs_error`.
+//!
+//! Meshes are uploaded once and named by handle in each frame's scene, so a part whose
+//! mesh, grid and topology mode do not change between frames voxelizes once. Rendering
+//! goes through the same contract validation, voxelizer and CPU renderer as the CLI and
+//! the Blender extension, so a scene gives the same bytes everywhere.
+//!
+//! All multi-byte values are little-endian. Layouts:
+//!
+//! - mesh (`vs_mesh_add`): `u32` vertex count `n`, `u32` triangle count `m`, `u32`
+//!   role table length `k`, then `k` times (`u32` byte length, UTF-8 role name),
+//!   `u32` 1 if triangle roles follow (else 0), `f32[3n]` positions, `u32[3m]`
+//!   triangles, and `u32[m]` triangle roles when present.
+//! - frame scene (`vs_scene_build`): a scene contract JSON document in which each
+//!   part's `mesh` is either the handle of an uploaded mesh or an inline contract mesh.
+//! - render settings (`vs_scene_settings`): a contract `render` object as JSON; it
+//!   replaces a built scene's settings, so one voxelization renders several views.
+//! - depth range (`vs_scene_depth_range`): `u32` 1 if the scene draws anything (else
+//!   0 and zeros follow), `f64` far, `f64` near.
+//! - render result (`vs_scene_render`): `i32` origin x, `i32` origin y, `u32` width,
+//!   `u32` height, `u32` image count (1, or 5 for colour, normal, depth, part ID and
+//!   emission), then that many tightly packed straight-alpha RGBA images.
+//! - sheet input (`vs_pack_sheet`): `u32` columns, `u32` frame count, then per frame
+//!   `i32` origin x, `i32` origin y, `u32` width, `u32` height and its RGBA pixels.
+//! - sheet result: `u32` width, `u32` height, `u32` cell width, `u32` cell height,
+//!   `u32` columns, `i32` origin x, `i32` origin y in a cell, `u32` frame count, per
+//!   frame `u32` x, y, width and height in the sheet, then the sheet's RGBA pixels.
+//! - PNG input (`vs_png`): `u32` width, `u32` height, `u32` scale (1 to 64), RGBA.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use voxelsplat_contract::{
+    FORMAT_VERSION, Grid, Part, RenderSettings, Scene, TopologyMode, TriMesh,
+};
+use voxelsplat_core::{
+    batch::pack_sheet,
+    png_io,
+    render::{
+        DepthRange, Frame, Image, check_size, depth_range, render_frame, render_passes_with_depth,
+    },
+    scene::{VoxelScene, build_voxel_scene_using},
+    voxelize::{Voxelization, voxelize},
+};
+
+/// Most cells one part may span. Lower than the native default because every web
+/// worker holds its own memory and a 32-bit module has 4 GiB at most.
+pub const MAX_CELLS: usize = 1 << 24;
+
+/// A mesh's place in the voxelization cache: its handle and every grid input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct VoxelKey {
+    mesh: u32,
+    origin: [u32; 3],
+    voxel_size: u32,
+    seed: u32,
+    mode: u8,
+}
+
+impl VoxelKey {
+    fn new(mesh: u32, grid: &Grid, mode: TopologyMode) -> Self {
+        Self {
+            mesh,
+            origin: grid.origin.map(f32::to_bits),
+            voxel_size: grid.voxel_size.to_bits(),
+            seed: grid.seed,
+            mode: match mode {
+                TopologyMode::Surface => 0,
+                TopologyMode::SolidRequired => 1,
+                TopologyMode::SolidFallback => 2,
+            },
+        }
+    }
+}
+
+struct BuiltScene {
+    voxels: VoxelScene,
+    settings: RenderSettings,
+}
+
+/// Uploaded meshes, built frame scenes and cached voxelizations.
+pub struct Engine {
+    meshes: BTreeMap<u32, TriMesh>,
+    scenes: BTreeMap<u32, BuiltScene>,
+    voxelizations: BTreeMap<VoxelKey, Voxelization>,
+    next_handle: u32,
+    max_cells: usize,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::with_max_cells(MAX_CELLS)
+    }
+}
+
+/// A part's mesh in a frame scene: an uploaded mesh's handle or the mesh itself.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MeshRef {
+    Handle(u32),
+    Inline(TriMesh),
+}
+
+#[derive(Deserialize)]
+struct PartRequest {
+    id: String,
+    #[serde(default)]
+    parent_id: Option<String>,
+    role: String,
+    #[serde(default)]
+    strike: bool,
+    transform: [f32; 16],
+    mesh: MeshRef,
+}
+
+#[derive(Deserialize)]
+struct SceneRequest {
+    format_version: String,
+    grid: Grid,
+    topology_mode: TopologyMode,
+    parts: Vec<PartRequest>,
+    #[serde(default)]
+    render: Option<RenderSettings>,
+}
+
+/// Little-endian reader over an input buffer; every read is bounds-checked.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, at: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], String> {
+        let end = self
+            .at
+            .checked_add(len)
+            .filter(|&end| end <= self.bytes.len())
+            .ok_or("input ends early")?;
+        let slice = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(slice)
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    fn i32(&mut self) -> Result<i32, String> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    fn count(&mut self, item_size: usize) -> Result<usize, String> {
+        let count = self.u32()? as usize;
+        // Reject counts the remaining input cannot hold before allocating for them.
+        if count.saturating_mul(item_size) > self.bytes.len() - self.at {
+            return Err("input ends early".to_owned());
+        }
+        Ok(count)
+    }
+
+    fn u32s(&mut self, count: usize) -> Result<Vec<u32>, String> {
+        let bytes = self.take(count.checked_mul(4).ok_or("input ends early")?)?;
+        Ok(bytes
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect())
+    }
+
+    fn f32s(&mut self, count: usize) -> Result<Vec<f32>, String> {
+        let bytes = self.take(count.checked_mul(4).ok_or("input ends early")?)?;
+        Ok(bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect())
+    }
+
+    fn image(&mut self, width: u32, height: u32) -> Result<Image, String> {
+        check_size(u64::from(width), u64::from(height)).map_err(|e| e.to_string())?;
+        let len = width as usize * height as usize * 4;
+        Ok(Image {
+            width,
+            height,
+            rgba: self.take(len)?.to_vec(),
+        })
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        if self.at == self.bytes.len() {
+            Ok(())
+        } else {
+            Err("input has trailing bytes".to_owned())
+        }
+    }
+}
+
+/// Builds a returned buffer: a `u32` total length, then the body.
+struct Writer {
+    bytes: Vec<u8>,
+}
+
+impl Writer {
+    fn new(body_len: usize) -> Self {
+        let mut bytes = Vec::with_capacity(4 + body_len);
+        bytes.extend_from_slice(&[0; 4]);
+        Self { bytes }
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn i32(&mut self, value: i32) {
+        self.bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn raw(&mut self, value: &[u8]) {
+        self.bytes.extend_from_slice(value);
+    }
+
+    fn finish(mut self) -> Result<Vec<u8>, String> {
+        let len = u32::try_from(self.bytes.len()).map_err(|_| "result is over 4 GiB")?;
+        self.bytes[..4].copy_from_slice(&len.to_le_bytes());
+        Ok(self.bytes)
+    }
+}
+
+/// Parses a mesh upload (see the crate documentation for the layout).
+pub fn parse_mesh(bytes: &[u8]) -> Result<TriMesh, String> {
+    let mut input = Reader::new(bytes);
+    let vertices = input.count(12)?;
+    let triangles = input.count(12)?;
+    let roles = input.count(4)?;
+    let mut role_table = Vec::with_capacity(roles);
+    for _ in 0..roles {
+        let len = input.count(1)?;
+        let name = std::str::from_utf8(input.take(len)?).map_err(|_| "role name is not UTF-8")?;
+        role_table.push(name.to_owned());
+    }
+    let has_roles = match input.u32()? {
+        0 => false,
+        1 => true,
+        _ => return Err("triangle role flag must be 0 or 1".to_owned()),
+    };
+    let positions = input.f32s(vertices * 3)?;
+    let indices = input.u32s(triangles * 3)?;
+    let triangle_roles = if has_roles {
+        input.u32s(triangles)?
+    } else {
+        Vec::new()
+    };
+    input.finish()?;
+    Ok(TriMesh {
+        positions,
+        triangles: indices,
+        role_table,
+        triangle_roles,
+    })
+}
+
+impl Engine {
+    pub fn with_max_cells(max_cells: usize) -> Self {
+        Self {
+            meshes: BTreeMap::new(),
+            scenes: BTreeMap::new(),
+            voxelizations: BTreeMap::new(),
+            next_handle: 1,
+            max_cells,
+        }
+    }
+
+    fn handle(&mut self) -> Result<u32, String> {
+        let handle = self.next_handle;
+        self.next_handle = handle.checked_add(1).ok_or("out of handles")?;
+        Ok(handle)
+    }
+
+    /// Stores a mesh upload; returns its handle (never 0).
+    pub fn add_mesh(&mut self, bytes: &[u8]) -> Result<u32, String> {
+        let mesh = parse_mesh(bytes)?;
+        let handle = self.handle()?;
+        self.meshes.insert(handle, mesh);
+        Ok(handle)
+    }
+
+    /// Forgets a mesh and its cached voxelizations. Unknown handles are ignored.
+    pub fn remove_mesh(&mut self, handle: u32) {
+        self.meshes.remove(&handle);
+        self.voxelizations.retain(|key, _| key.mesh != handle);
+    }
+
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    pub fn cached_voxelizations(&self) -> usize {
+        self.voxelizations.len()
+    }
+
+    /// Parses a frame scene, swapping mesh handles for their meshes.
+    fn scene(&self, json: &[u8]) -> Result<(Scene, Vec<Option<u32>>), String> {
+        let request: SceneRequest =
+            serde_json::from_slice(json).map_err(|e| format!("invalid scene: {e}"))?;
+        let mut handles = Vec::with_capacity(request.parts.len());
+        let mut parts = Vec::with_capacity(request.parts.len());
+        for part in request.parts {
+            let mesh = match part.mesh {
+                MeshRef::Handle(handle) => {
+                    handles.push(Some(handle));
+                    self.meshes
+                        .get(&handle)
+                        .cloned()
+                        .ok_or_else(|| format!("part {:?} names unknown mesh {handle}", part.id))?
+                }
+                MeshRef::Inline(mesh) => {
+                    handles.push(None);
+                    mesh
+                }
+            };
+            parts.push(Part {
+                id: part.id,
+                parent_id: part.parent_id,
+                role: part.role,
+                strike: part.strike,
+                transform: part.transform,
+                mesh,
+            });
+        }
+        let scene = Scene {
+            format_version: request.format_version,
+            grid: request.grid,
+            topology_mode: request.topology_mode,
+            parts,
+            render: request.render,
+        };
+        Ok((scene, handles))
+    }
+
+    /// Validates and voxelizes a frame scene; returns its handle (never 0).
+    pub fn build_scene(&mut self, json: &[u8]) -> Result<u32, String> {
+        let (scene, handles) = self.scene(json)?;
+        let (cache, max_cells) = (&mut self.voxelizations, self.max_cells);
+        let voxels = build_voxel_scene_using(&scene, |index, part| {
+            let key =
+                handles[index].map(|mesh| VoxelKey::new(mesh, &scene.grid, scene.topology_mode));
+            if let Some(found) = key.and_then(|key| cache.get(&key)) {
+                return Ok(found.clone());
+            }
+            let result = voxelize(&part.mesh, &scene.grid, scene.topology_mode, max_cells)?;
+            if let Some(key) = key {
+                cache.insert(key, result.clone());
+            }
+            Ok(result)
+        })
+        .map_err(|e| e.to_string())?;
+        let settings = scene.render_settings();
+        let handle = self.handle()?;
+        self.scenes.insert(handle, BuiltScene { voxels, settings });
+        Ok(handle)
+    }
+
+    pub fn remove_scene(&mut self, handle: u32) {
+        self.scenes.remove(&handle);
+    }
+
+    /// Replaces a built scene's render settings with a contract `render` object.
+    pub fn set_settings(&mut self, handle: u32, json: &[u8]) -> Result<(), String> {
+        let settings: RenderSettings =
+            serde_json::from_slice(json).map_err(|e| format!("invalid render settings: {e}"))?;
+        settings.validate().map_err(|e| e.to_string())?;
+        let built = self
+            .scenes
+            .get_mut(&handle)
+            .ok_or_else(|| format!("unknown scene {handle}"))?;
+        built.settings = settings;
+        Ok(())
+    }
+
+    /// [`Engine::depth_range`] as a returned buffer (layout in the crate docs).
+    pub fn depth_range_bytes(&self, handle: u32) -> Result<Vec<u8>, String> {
+        let range = self.depth_range(handle)?;
+        let mut out = Writer::new(20);
+        out.u32(u32::from(range.is_some()));
+        let (far, near) = range.map_or((0.0, 0.0), |r| (r.far, r.near));
+        out.raw(&far.to_le_bytes());
+        out.raw(&near.to_le_bytes());
+        out.finish()
+    }
+
+    fn built(&self, handle: u32) -> Result<&BuiltScene, String> {
+        self.scenes
+            .get(&handle)
+            .ok_or_else(|| format!("unknown scene {handle}"))
+    }
+
+    /// The camera depth range of the splats the scene draws, if it draws any.
+    pub fn depth_range(&self, handle: u32) -> Result<Option<DepthRange>, String> {
+        let built = self.built(handle)?;
+        depth_range(&built.voxels, &built.settings).map_err(|e| e.to_string())
+    }
+
+    /// Renders a built scene: the colour image alone, or every pass. `range` gives the
+    /// passes one depth scale across frames; `None` normalizes over this frame.
+    pub fn render(
+        &self,
+        handle: u32,
+        passes: bool,
+        range: Option<DepthRange>,
+    ) -> Result<Vec<u8>, String> {
+        let built = self.built(handle)?;
+        let (images, origin) = if passes {
+            let p = render_passes_with_depth(&built.voxels, &built.settings, range)
+                .map_err(|e| e.to_string())?;
+            (
+                vec![p.color, p.normal, p.depth, p.part_id, p.emission],
+                p.origin,
+            )
+        } else {
+            let frame = render_frame(&built.voxels, &built.settings).map_err(|e| e.to_string())?;
+            (vec![frame.image], frame.origin)
+        };
+        let (width, height) = (images[0].width, images[0].height);
+        let mut out = Writer::new(20 + images.iter().map(|i| i.rgba.len()).sum::<usize>());
+        out.i32(origin[0]);
+        out.i32(origin[1]);
+        out.u32(width);
+        out.u32(height);
+        out.u32(images.len() as u32);
+        for image in &images {
+            out.raw(&image.rgba);
+        }
+        out.finish()
+    }
+}
+
+/// Packs frames into a sheet with `batch::pack_sheet` (layouts in the crate docs).
+pub fn pack(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut input = Reader::new(bytes);
+    let columns = input.u32()?;
+    let count = input.count(16)?;
+    let mut frames = Vec::with_capacity(count);
+    for _ in 0..count {
+        let origin = [input.i32()?, input.i32()?];
+        let (width, height) = (input.u32()?, input.u32()?);
+        frames.push(Frame {
+            image: input.image(width, height)?,
+            origin,
+        });
+    }
+    input.finish()?;
+    let sheet = pack_sheet(&frames, columns).map_err(|e| e.to_string())?;
+    let mut out = Writer::new(32 + 16 * count + sheet.image.rgba.len());
+    out.u32(sheet.image.width);
+    out.u32(sheet.image.height);
+    out.u32(sheet.cell_width);
+    out.u32(sheet.cell_height);
+    out.u32(sheet.columns);
+    out.i32(sheet.origin[0]);
+    out.i32(sheet.origin[1]);
+    out.u32(sheet.frames.len() as u32);
+    for frame in &sheet.frames {
+        out.u32(frame.x);
+        out.u32(frame.y);
+        out.u32(frame.width);
+        out.u32(frame.height);
+    }
+    out.raw(&sheet.image.rgba);
+    out.finish()
+}
+
+/// Encodes RGBA pixels as PNG with the renderer's encoder, scaled by a whole factor.
+pub fn png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut input = Reader::new(bytes);
+    let (width, height, scale) = (input.u32()?, input.u32()?, input.u32()?);
+    if !(1..=64).contains(&scale) {
+        return Err("scale must be in 1..=64".to_owned());
+    }
+    let image = input.image(width, height)?;
+    input.finish()?;
+    let image = image.scaled(scale).map_err(|e| e.to_string())?;
+    let encoded = png_io::encode(&image).map_err(|e| e.to_string())?;
+    let mut out = Writer::new(encoded.len());
+    out.raw(&encoded);
+    out.finish()
+}
+
+/// Versions as JSON: the crate and the scene format it writes.
+pub fn info() -> Result<Vec<u8>, String> {
+    let text = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "format_version": FORMAT_VERSION,
+        "max_cells": MAX_CELLS,
+    })
+    .to_string();
+    let mut out = Writer::new(text.len());
+    out.raw(text.as_bytes());
+    out.finish()
+}
+
+#[cfg(target_family = "wasm")]
+mod exports {
+    //! The module's exported functions: pointer glue around [`Engine`] and friends.
+
+    use std::{cell::RefCell, ptr, slice};
+
+    use voxelsplat_core::render::DepthRange;
+
+    use super::{Engine, info, pack, png};
+
+    thread_local! {
+        static ENGINE: RefCell<Engine> = RefCell::new(Engine::default());
+        static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    fn set_error(message: String) {
+        ERROR.with(|error| *error.borrow_mut() = message);
+    }
+
+    fn input<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+        if len == 0 {
+            return &[];
+        }
+        // SAFETY: the page passes a buffer from `vs_alloc` of at least `len` bytes.
+        unsafe { slice::from_raw_parts(ptr, len) }
+    }
+
+    fn leak(bytes: Vec<u8>) -> *mut u8 {
+        Box::into_raw(bytes.into_boxed_slice()).cast::<u8>()
+    }
+
+    fn buffer(result: Result<Vec<u8>, String>) -> *mut u8 {
+        match result {
+            Ok(bytes) => leak(bytes),
+            Err(message) => {
+                set_error(message);
+                ptr::null_mut()
+            }
+        }
+    }
+
+    fn handle(result: Result<u32, String>) -> u32 {
+        result.unwrap_or_else(|message| {
+            set_error(message);
+            0
+        })
+    }
+
+    /// Records panic messages for `vs_error`; the module traps after a panic, so the
+    /// page reads the message and then loads a fresh instance.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_init() {
+        std::panic::set_hook(Box::new(|panic| {
+            set_error(format!("internal error: {panic}"))
+        }));
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_alloc(len: usize) -> *mut u8 {
+        leak(vec![0; len])
+    }
+
+    /// # Safety
+    /// `ptr` and `len` must come from `vs_alloc` or a returned buffer, freed once.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn vs_free(ptr: *mut u8, len: usize) {
+        if !ptr.is_null() {
+            // SAFETY: as documented, the pair came from a leaked boxed slice.
+            drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(ptr, len)) });
+        }
+    }
+
+    /// The last error message as a returned buffer, or null when there is none.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_error() -> *mut u8 {
+        let message = ERROR.with(|error| std::mem::take(&mut *error.borrow_mut()));
+        if message.is_empty() {
+            return ptr::null_mut();
+        }
+        let mut out = Vec::with_capacity(4 + message.len());
+        out.extend_from_slice(&((4 + message.len()) as u32).to_le_bytes());
+        out.extend_from_slice(message.as_bytes());
+        leak(out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_info() -> *mut u8 {
+        buffer(info())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_mesh_add(ptr: *const u8, len: usize) -> u32 {
+        handle(ENGINE.with(|e| e.borrow_mut().add_mesh(input(ptr, len))))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_mesh_remove(handle: u32) {
+        ENGINE.with(|e| e.borrow_mut().remove_mesh(handle));
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_scene_build(ptr: *const u8, len: usize) -> u32 {
+        handle(ENGINE.with(|e| e.borrow_mut().build_scene(input(ptr, len))))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_scene_remove(handle: u32) {
+        ENGINE.with(|e| e.borrow_mut().remove_scene(handle));
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_scene_settings(handle: u32, ptr: *const u8, len: usize) -> u32 {
+        match ENGINE.with(|e| e.borrow_mut().set_settings(handle, input(ptr, len))) {
+            Ok(()) => 1,
+            Err(message) => {
+                set_error(message);
+                0
+            }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_scene_depth_range(handle: u32) -> *mut u8 {
+        buffer(ENGINE.with(|e| e.borrow().depth_range_bytes(handle)))
+    }
+
+    /// Renders a built scene. `passes` 0 renders colour only; otherwise all five
+    /// images, with one depth scale `far..near` when `use_range` is not 0.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_scene_render(
+        handle: u32,
+        passes: u32,
+        use_range: u32,
+        far: f64,
+        near: f64,
+    ) -> *mut u8 {
+        let range = (use_range != 0).then_some(DepthRange { far, near });
+        if range.is_some_and(|r| !r.far.is_finite() || !r.near.is_finite()) {
+            set_error("depth range must be finite".to_owned());
+            return ptr::null_mut();
+        }
+        buffer(ENGINE.with(|e| e.borrow().render(handle, passes != 0, range)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_pack_sheet(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(pack(input(ptr, len)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_png(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(png(input(ptr, len)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use voxelsplat_core::{
+        render::{render_frame, render_passes_with_depth},
+        scene::build_voxel_scene,
+    };
+
+    use super::*;
+
+    fn trap() -> Scene {
+        serde_json::from_str(include_str!("../../../fixtures/trap.scene.json")).unwrap()
+    }
+
+    fn mesh_bytes(mesh: &TriMesh) -> Vec<u8> {
+        let mut out = Vec::new();
+        let u32s = |values: &[u32], out: &mut Vec<u8>| {
+            for v in values {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+        };
+        u32s(
+            &[
+                (mesh.positions.len() / 3) as u32,
+                (mesh.triangles.len() / 3) as u32,
+                mesh.role_table.len() as u32,
+            ],
+            &mut out,
+        );
+        for role in &mesh.role_table {
+            u32s(&[role.len() as u32], &mut out);
+            out.extend_from_slice(role.as_bytes());
+        }
+        u32s(&[u32::from(!mesh.triangle_roles.is_empty())], &mut out);
+        for p in &mesh.positions {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
+        u32s(&mesh.triangles, &mut out);
+        u32s(&mesh.triangle_roles, &mut out);
+        out
+    }
+
+    /// The scene as a frame request naming uploaded meshes.
+    fn request(scene: &Scene, handles: &[u32]) -> Vec<u8> {
+        let mut value = serde_json::to_value(scene).unwrap();
+        for (part, handle) in value["parts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(handles)
+        {
+            part["mesh"] = (*handle).into();
+        }
+        serde_json::to_vec(&value).unwrap()
+    }
+
+    fn upload(engine: &mut Engine, scene: &Scene) -> Vec<u32> {
+        scene
+            .parts
+            .iter()
+            .map(|p| engine.add_mesh(&mesh_bytes(&p.mesh)).unwrap())
+            .collect()
+    }
+
+    struct Rendered {
+        origin: [i32; 2],
+        images: Vec<Image>,
+    }
+
+    fn read_render(bytes: &[u8]) -> Rendered {
+        let mut r = Reader::new(bytes);
+        assert_eq!(r.u32().unwrap() as usize, bytes.len());
+        let origin = [r.i32().unwrap(), r.i32().unwrap()];
+        let (w, h, count) = (r.u32().unwrap(), r.u32().unwrap(), r.u32().unwrap());
+        let images = (0..count).map(|_| r.image(w, h).unwrap()).collect();
+        r.finish().unwrap();
+        Rendered { origin, images }
+    }
+
+    #[test]
+    fn meshes_round_trip_through_the_upload_layout() {
+        let mut mesh = trap().parts[0].mesh.clone();
+        mesh.role_table = vec!["bone".into(), "glow é".into()];
+        mesh.triangle_roles = (0..mesh.triangles.len() / 3)
+            .map(|i| (i % 3) as u32)
+            .collect();
+        assert_eq!(parse_mesh(&mesh_bytes(&mesh)).unwrap(), mesh);
+    }
+
+    #[test]
+    fn broken_uploads_are_errors() {
+        let good = mesh_bytes(&trap().parts[0].mesh);
+        for cut in [0, 3, 11, good.len() - 1] {
+            assert!(parse_mesh(&good[..cut]).is_err(), "{cut}");
+        }
+        let mut long = good.clone();
+        long.push(0);
+        assert!(parse_mesh(&long).is_err());
+        let mut huge = good;
+        huge[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_mesh(&huge).is_err());
+    }
+
+    #[test]
+    fn handle_scenes_render_like_the_native_pipeline() {
+        let scene = trap();
+        let mut engine = Engine::default();
+        let handles = upload(&mut engine, &scene);
+        let built = engine.build_scene(&request(&scene, &handles)).unwrap();
+
+        let native = build_voxel_scene(&scene).unwrap();
+        let settings = scene.render_settings();
+        let frame = render_frame(&native, &settings).unwrap();
+        let colour = read_render(&engine.render(built, false, None).unwrap());
+        assert_eq!(colour.origin, frame.origin);
+        assert_eq!(colour.images, vec![frame.image]);
+
+        let range = Some(DepthRange {
+            far: -40.0,
+            near: 40.0,
+        });
+        let p = render_passes_with_depth(&native, &settings, range).unwrap();
+        let passes = read_render(&engine.render(built, true, range).unwrap());
+        assert_eq!(passes.origin, p.origin);
+        assert_eq!(
+            passes.images,
+            vec![p.color, p.normal, p.depth, p.part_id, p.emission]
+        );
+        assert_eq!(
+            engine.depth_range(built).unwrap(),
+            voxelsplat_core::render::depth_range(&native, &settings).unwrap()
+        );
+    }
+
+    #[test]
+    fn inline_meshes_render_like_the_native_pipeline() {
+        let scene = trap();
+        let mut engine = Engine::default();
+        let built = engine
+            .build_scene(&serde_json::to_vec(&scene).unwrap())
+            .unwrap();
+        let frame = render_frame(
+            &build_voxel_scene(&scene).unwrap(),
+            &scene.render_settings(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_render(&engine.render(built, false, None).unwrap()).images,
+            vec![frame.image]
+        );
+        assert_eq!(engine.cached_voxelizations(), 0);
+    }
+
+    #[test]
+    fn rigid_parts_voxelize_once_and_still_render_each_pose() {
+        let mut scene = trap();
+        let mut engine = Engine::default();
+        let handles = upload(&mut engine, &scene);
+        for step in 0..4 {
+            scene.parts[1].transform[11] = 0.2 + 0.1 * step as f32;
+            let built = engine.build_scene(&request(&scene, &handles)).unwrap();
+            let expected = render_frame(
+                &build_voxel_scene(&scene).unwrap(),
+                &scene.render_settings(),
+            )
+            .unwrap();
+            let got = read_render(&engine.render(built, false, None).unwrap());
+            assert_eq!(
+                (got.origin, &got.images[0]),
+                (expected.origin, &expected.image)
+            );
+            engine.remove_scene(built);
+            assert_eq!(engine.cached_voxelizations(), scene.parts.len());
+        }
+        // A finer grid is a different voxelization.
+        scene.grid.voxel_size *= 0.5;
+        engine.build_scene(&request(&scene, &handles)).unwrap();
+        assert_eq!(engine.cached_voxelizations(), 2 * scene.parts.len());
+        engine.remove_mesh(handles[0]);
+        assert_eq!(engine.cached_voxelizations(), 2 * (scene.parts.len() - 1));
+        assert_eq!(engine.mesh_count(), scene.parts.len() - 1);
+    }
+
+    #[test]
+    fn scene_errors_are_reported() {
+        let scene = trap();
+        let mut engine = Engine::default();
+        let missing = engine
+            .build_scene(&request(&scene, &[7, 8, 9]))
+            .unwrap_err();
+        assert!(missing.contains("unknown mesh 7"), "{missing}");
+        assert!(
+            engine
+                .build_scene(b"{")
+                .unwrap_err()
+                .starts_with("invalid scene")
+        );
+        let mut bad = scene.clone();
+        bad.grid.voxel_size = -1.0;
+        let invalid = engine
+            .build_scene(&serde_json::to_vec(&bad).unwrap())
+            .unwrap_err();
+        assert!(invalid.contains("voxel_size"), "{invalid}");
+        let mut small = Engine::with_max_cells(8);
+        let too_big = small
+            .build_scene(&serde_json::to_vec(&scene).unwrap())
+            .unwrap_err();
+        assert!(too_big.contains("exceeding the limit"), "{too_big}");
+        assert!(engine.render(99, false, None).is_err());
+        assert!(engine.depth_range(99).is_err());
+    }
+
+    #[test]
+    fn new_settings_render_another_view_of_the_same_voxels() {
+        let scene = trap();
+        let mut engine = Engine::default();
+        let built = engine
+            .build_scene(&serde_json::to_vec(&scene).unwrap())
+            .unwrap();
+        let side = r#"{"camera":{"kind":"side"},"outline":null}"#;
+        engine.set_settings(built, side.as_bytes()).unwrap();
+        let mut native = scene.clone();
+        native.render = Some(serde_json::from_str(side).unwrap());
+        let expected = render_frame(
+            &build_voxel_scene(&native).unwrap(),
+            &native.render_settings(),
+        )
+        .unwrap();
+        let got = read_render(&engine.render(built, false, None).unwrap());
+        assert_eq!(
+            (got.origin, &got.images[0]),
+            (expected.origin, &expected.image)
+        );
+
+        assert!(engine.set_settings(built, br#"{"splat_px":0}"#).is_err());
+        assert!(engine.set_settings(built, b"[").is_err());
+        assert!(engine.set_settings(99, side.as_bytes()).is_err());
+
+        let bytes = engine.depth_range_bytes(built).unwrap();
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.u32().unwrap() as usize, bytes.len());
+        assert_eq!(r.u32().unwrap(), 1);
+        let far = f64::from_le_bytes(r.take(8).unwrap().try_into().unwrap());
+        let near = f64::from_le_bytes(r.take(8).unwrap().try_into().unwrap());
+        let range = engine.depth_range(built).unwrap().unwrap();
+        assert_eq!((far, near), (range.far, range.near));
+        assert!(far < near);
+    }
+
+    fn frame_bytes(frames: &[(i32, i32, u32, u32, u8)], columns: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&columns.to_le_bytes());
+        out.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+        for &(ox, oy, w, h, fill) in frames {
+            for v in [
+                ox.to_le_bytes(),
+                oy.to_le_bytes(),
+                w.to_le_bytes(),
+                h.to_le_bytes(),
+            ] {
+                out.extend_from_slice(&v);
+            }
+            out.extend(std::iter::repeat_n(fill, (w * h * 4) as usize));
+        }
+        out
+    }
+
+    #[test]
+    fn sheets_pack_like_the_cli() {
+        let input = frame_bytes(&[(0, 3, 2, 3, 7), (2, 2, 4, 2, 9)], 2);
+        let out = pack(&input).unwrap();
+        let mut r = Reader::new(&out);
+        assert_eq!(r.u32().unwrap() as usize, out.len());
+        let head: Vec<u32> = (0..5).map(|_| r.u32().unwrap()).collect();
+        assert_eq!(head, vec![8, 3, 4, 3, 2]);
+        assert_eq!([r.i32().unwrap(), r.i32().unwrap()], [2, 3]);
+        assert_eq!(r.u32().unwrap(), 2);
+        let placed: Vec<u32> = (0..8).map(|_| r.u32().unwrap()).collect();
+        assert_eq!(placed, vec![2, 0, 2, 3, 4, 1, 4, 2]);
+        let sheet = r.image(8, 3).unwrap();
+        r.finish().unwrap();
+        assert_eq!(sheet.pixel(2, 0), [7; 4]);
+        assert_eq!(sheet.pixel(4, 1), [9; 4]);
+        assert_eq!(sheet.pixel(0, 0), [0; 4]);
+        assert!(pack(&input[..input.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn pngs_match_the_renderer_encoder() {
+        let mut image = Image::new(3, 2);
+        image.fill_rect(1, 0, 1, 2, [10, 20, 30]);
+        let mut input = Vec::new();
+        for v in [3u32, 2, 2] {
+            input.extend_from_slice(&v.to_le_bytes());
+        }
+        input.extend_from_slice(&image.rgba);
+        let out = png(&input).unwrap();
+        assert_eq!(
+            &out[4..],
+            png_io::encode(&image.scaled(2).unwrap()).unwrap()
+        );
+        input[8] = 0;
+        assert!(png(&input).is_err());
+    }
+
+    #[test]
+    fn info_names_the_format() {
+        let out = info().unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&out[4..]).unwrap();
+        assert_eq!(value["format_version"], FORMAT_VERSION);
+    }
+}

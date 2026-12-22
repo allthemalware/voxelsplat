@@ -5,6 +5,7 @@ __pycache__/
 *.blend2
 
 # Build output
+node_modules/
 build/
 dist/
 target/

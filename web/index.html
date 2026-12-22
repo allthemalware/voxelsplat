@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>voxelsplat: sprite sheets from animated models</title>
+  <meta name="description" content="Turn an animated 3D model into splat-voxel sprite sheets, entirely in your browser.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4' shape-rendering='crispEdges'%3E%3Cpath fill='%23f08a4b' d='M1 0h2v1H1z'/%3E%3Cpath fill='%23c2622e' d='M0 1h2v3H0z'/%3E%3Cpath fill='%23f6b07c' d='M2 1h2v3H2z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="src/style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module" src="src/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>voxelsplat</h1>
+    <p>Sprite sheets from animated 3D models. Everything runs in this browser: your model is never uploaded.</p>
+  </header>
+
+  <main class="layout">
+    <form class="controls" id="controls" autocomplete="off">
+      <section class="panel" aria-labelledby="h-model">
+        <h2 id="h-model">Model</h2>
+        <label class="drop" id="drop">
+          <input type="file" id="files" multiple>
+          <span class="drop-text"><strong>Choose a model</strong> or drop it here<br>
+            <small>.glb, .gltf (with its .bin and textures), .fbx or .obj</small></span>
+        </label>
+        <p class="model-info" id="model-info" hidden></p>
+      </section>
+
+      <fieldset class="panel" id="animation" disabled>
+        <legend>Animation</legend>
+        <label>Clip <select id="clip"></select></label>
+        <div class="row">
+          <label>Frames per second <input type="number" id="fps" min="1" max="60" step="1" value="12"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="loop" checked> Loop (leave out the last frame, which repeats the first)</label>
+        <label class="check"><input type="checkbox" id="in-place" checked> In place (remove travel over the ground)</label>
+        <p class="hint" id="frame-info"></p>
+      </fieldset>
+
+      <fieldset class="panel" id="shape" disabled>
+        <legend>Size and voxels</legend>
+        <label>Model faces <select id="facing"></select></label>
+        <div class="row">
+          <label>Size in tiles <input type="number" id="size" min="0.25" max="64" step="0.25" value="3"></label>
+          <label>Measured along <select id="fit-by">
+            <option value="longest">Longest side</option>
+            <option value="height">Height</option>
+          </select></label>
+        </div>
+        <div class="row">
+          <label>Voxels per tile <select id="voxels">
+            <option>8</option><option>12</option><option selected>16</option><option>24</option><option>32</option>
+          </select></label>
+          <label>Speckle seed <input type="number" id="seed" min="0" max="4294967295" step="1" value="0"></label>
+        </div>
+        <label>Topology <select id="topology">
+          <option value="solid_fallback">Solid, or surface for open meshes</option>
+          <option value="surface">Surface only</option>
+          <option value="solid_required">Solid required (reject open meshes)</option>
+        </select></label>
+      </fieldset>
+
+      <fieldset class="panel" id="colours" disabled>
+        <legend>Colours</legend>
+        <label>Colours <input type="range" id="colour-count" min="1" max="24" value="8"> <output id="colour-count-out">8</output></label>
+        <p class="hint">The model's colours, grouped. Edit a colour, or make it glow (drawn in the emission pass).</p>
+        <ol class="swatches" id="swatches"></ol>
+      </fieldset>
+
+      <fieldset class="panel" id="look" disabled>
+        <legend>Look</legend>
+        <div class="row">
+          <label>Camera <select id="camera">
+            <option value="iso">Isometric</option>
+            <option value="side">Side</option>
+            <option value="front">Front</option>
+            <option value="top">Top</option>
+          </select></label>
+          <label>Views <select id="views">
+            <option value="0" selected>Facing view</option>
+            <option value="1">Turned 90°</option>
+            <option value="2">Turned 180°</option>
+            <option value="3">Turned 270°</option>
+            <option value="all">All four (one row each)</option>
+          </select></label>
+        </div>
+        <div class="row">
+          <label>Tile width (px) <input type="number" id="tile-px" min="1" max="4096" step="1" value="32"></label>
+          <label>Splat size (px) <input type="number" id="splat-px" min="1" max="64" step="1" value="2"></label>
+          <label>Padding (px) <input type="number" id="padding" min="0" max="64" step="1" value="2"></label>
+        </div>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="outline" checked> Outline</label>
+          <label>Colour <input type="color" id="outline-colour" value="#100e14"></label>
+          <label>Width (px, 0 = one splat) <input type="number" id="outline-px" min="0" max="64" step="1" value="0"></label>
+        </div>
+        <div class="row">
+          <label>Lighting <select id="lighting"></select></label>
+          <label>Light bands <input type="number" id="light-steps" min="0" max="64" step="1" value="0"></label>
+        </div>
+        <label>Speckle <select id="speckle">
+          <option value="fnv">Standard</option>
+          <option value="gorecraft">Gorecraft</option>
+        </select></label>
+        <label class="check"><input type="checkbox" id="ascii"> Draw as characters (ASCII)</label>
+        <div class="row" id="ascii-options" hidden>
+          <label>Characters <select id="ascii-ramp"></select></label>
+          <label>Cell (splats) <input type="number" id="ascii-cell" min="1" max="64" step="1" value="4"></label>
+          <label class="check"><input type="checkbox" id="ascii-dither"> Dither</label>
+          <label class="check"><input type="checkbox" id="ascii-background"> Background</label>
+        </div>
+      </fieldset>
+
+      <fieldset class="panel" id="output" disabled>
+        <legend>Output</legend>
+        <label class="check"><input type="checkbox" id="passes"> Also normal, depth, part ID and emission sheets</label>
+        <div class="row">
+          <label>Normal map axes <select id="normal-space">
+            <option value="world">World</option>
+            <option value="screen">Screen (for 2D lighting)</option>
+          </select></label>
+          <label>Scale <select id="scale">
+            <option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option>
+          </select></label>
+        </div>
+      </fieldset>
+
+      <div class="actions">
+        <button type="submit" id="render" disabled>Render sprite sheet</button>
+        <button type="button" id="cancel" hidden>Cancel</button>
+        <progress id="progress" max="1" value="0" hidden></progress>
+      </div>
+    </form>
+
+    <section class="stage" aria-label="Preview and results">
+      <div class="messages" id="messages" role="status" aria-live="polite"></div>
+
+      <div class="views">
+        <figure class="view">
+          <figcaption>
+            <span id="preview-title">Sprite preview</span>
+            <span class="tools">
+              <button type="button" id="play" disabled aria-pressed="false">Play</button>
+              <label>Zoom <select id="zoom"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>6</option><option>8</option></select></label>
+              <label>Backdrop <select id="backdrop">
+                <option value="checker">Checker</option>
+                <option value="dark">Dark</option>
+                <option value="light">Light</option>
+              </select></label>
+            </span>
+          </figcaption>
+          <div class="canvas-box checker" id="preview-box">
+            <canvas id="preview" width="1" height="1"></canvas>
+            <p class="empty" id="preview-empty">Load a model to see it as splat voxels.</p>
+          </div>
+          <div class="scrub">
+            <label>Frame <input type="range" id="frame" min="0" max="0" value="0" disabled></label>
+            <output id="frame-out">0</output>
+            <label>Row <select id="row" disabled><option value="0">0</option></select></label>
+          </div>
+        </figure>
+
+        <figure class="view">
+          <figcaption><span>Model in 3D</span><span class="hint">Drag to orbit. The arrow is the front; squares are tiles.</span></figcaption>
+          <div class="canvas-box model-box"><canvas id="viewer"></canvas></div>
+        </figure>
+      </div>
+
+      <section class="results" id="results" hidden aria-labelledby="h-results">
+        <h2 id="h-results">Sprite sheet</h2>
+        <p id="sheet-info"></p>
+        <div class="downloads" id="downloads"></div>
+        <div class="sheets" id="sheets"></div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="bottom">
+    <p>voxelsplat is free software under the <a href="LICENSE.txt">GNU GPL, version 3 or later</a>.
+      <a href="https://github.com/allthemalware/voxelsplat">Source code</a>.
+      Models are read with <a href="https://threejs.org/">three.js</a> (<a href="vendor/README.md">MIT</a>).
+      <span id="version"></span></p>
+  </footer>
+</body>
+</html>
