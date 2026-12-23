@@ -209,7 +209,6 @@ mod tests {
     }
 
     const FACING: [u8; 4] = [128, 128, 255, 255];
-    const AWAY: [u8; 4] = [128, 128, 0, 255];
 
     #[test]
     fn no_lights_returns_the_input_bytes() {

@@ -13,7 +13,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p voxelsplat-godot
       - name: Install Godot
@@ -24,7 +24,7 @@ jobs:
       - name: Headless test
         run: crates/voxelsplat-godot/tests/run.sh
       - run: cargo build --release -p voxelsplat-godot
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lib-linux-x86_64
           path: target/release/libvoxelsplat_godot.so
@@ -32,18 +32,20 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release -p voxelsplat-godot
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lib-windows-x86_64
           path: target/release/voxelsplat_godot.dll
 
+  # macOS runners are sometimes never assigned, so this job may not run and must not block the others.
   macos:
     runs-on: macos-latest
+    continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -53,7 +55,7 @@ jobs:
           lipo -create -output libvoxelsplat_godot.dylib \
             target/aarch64-apple-darwin/release/libvoxelsplat_godot.dylib \
             target/x86_64-apple-darwin/release/libvoxelsplat_godot.dylib
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lib-macos
           path: libvoxelsplat_godot.dylib
@@ -61,23 +63,24 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
       - run: cargo install cargo-ndk --locked
       - run: cargo ndk -t arm64-v8a -t x86_64 -o android-libs build --release -p voxelsplat-godot
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lib-android
           path: android-libs
 
   package:
     needs: [linux, windows, macos, android]
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: libs
       - name: Assemble the addon
@@ -85,18 +88,25 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
           addon=pkg/addons/voxelsplat
           bin=$addon/bin
-          mkdir -p "$bin"/{linux-x86_64,windows-x86_64,macos,android-arm64,android-x86_64}
+          mkdir -p "$bin"/{linux-x86_64,windows-x86_64,android-arm64,android-x86_64}
           cp crates/voxelsplat-godot/addon/voxelsplat.gdextension "$addon/"
           cp LICENSE "$addon/"
           # The release libraries serve the debug entries too.
           both() { cp "$1" "$2/$3.$4"; cp "$1" "$2/$3.debug.$4"; }
           both libs/lib-linux-x86_64/libvoxelsplat_godot.so "$bin/linux-x86_64" libvoxelsplat_godot so
           both libs/lib-windows-x86_64/voxelsplat_godot.dll "$bin/windows-x86_64" voxelsplat_godot dll
-          both libs/lib-macos/libvoxelsplat_godot.dylib "$bin/macos" libvoxelsplat_godot dylib
+          # macOS may be missing when its job did not run; then its entries are left out.
+          if [ -f libs/lib-macos/libvoxelsplat_godot.dylib ]; then
+            mkdir -p "$bin/macos"
+            both libs/lib-macos/libvoxelsplat_godot.dylib "$bin/macos" libvoxelsplat_godot dylib
+          else
+            sed -i '/^macos\./d' "$addon/voxelsplat.gdextension"
+            echo "::warning::macOS library not found; the package leaves out macOS"
+          fi
           both libs/lib-android/arm64-v8a/libvoxelsplat_godot.so "$bin/android-arm64" libvoxelsplat_godot so
           both libs/lib-android/x86_64/libvoxelsplat_godot.so "$bin/android-x86_64" libvoxelsplat_godot so
           (cd pkg && zip -r "../voxelsplat-godot-$version.zip" addons)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: voxelsplat-godot
           path: voxelsplat-godot-*.zip

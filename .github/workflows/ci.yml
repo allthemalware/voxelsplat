@@ -11,15 +11,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       # Blender 4.2 bundles Python 3.11, the oldest Python the extension runs on.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - run: cargo fmt --check
@@ -34,9 +34,40 @@ jobs:
         run: python -m unittest -v tests.test_pure
       - name: Package the extension
         run: python blender_extension/build.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: voxelsplat-${{ matrix.os }}
+          path: blender_extension/dist/voxelsplat-*.zip
+          if-no-files-found: error
+
+  # macOS runners are sometimes never assigned, so this job may not run and must not block the others.
+  test-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # Blender 4.2 bundles Python 3.11, the oldest Python the extension runs on.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --release -p voxelsplat-ffi
+      - name: Python bridge tests
+        working-directory: python
+        run: python -m unittest -v
+      - name: Extension tests without Blender
+        working-directory: blender_extension
+        run: python -m unittest -v tests.test_pure
+      - name: Package the extension
+        run: python blender_extension/build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voxelsplat-macos-latest
           path: blender_extension/dist/voxelsplat-*.zip
           if-no-files-found: error
 
@@ -46,11 +77,11 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -60,7 +91,7 @@ jobs:
       - run: npm test
         env:
           VOXELSPLAT_BROWSER: /usr/bin/google-chrome
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: web/dist
 
@@ -80,7 +111,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   blender:
     needs: test
@@ -94,11 +125,11 @@ jobs:
       BLENDER_DIR: ${{ github.workspace }}/.blender
       BLENDER_USER_RESOURCES: ${{ github.workspace }}/.blender-user
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Blender runtime libraries
         run: sudo apt-get update && sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .blender
           key: blender-${{ matrix.blender }}-linux-x64
@@ -130,20 +161,20 @@ jobs:
             --python blender_extension/tests/blender_install_check.py
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, blender]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.blender.result == 'success' }}
+    needs: [test, test-macos, blender]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check the tag matches the package versions
         run: |
           tag=${GITHUB_REF_NAME#v}
           manifest=$(python3 -c "import tomllib; print(tomllib.load(open('blender_extension/voxelsplat/blender_manifest.toml','rb'))['version'])")
           cargo=$(python3 -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
           test "$tag" = "$manifest" && test "$tag" = "$cargo" || { echo "tag $tag, manifest $manifest, Cargo $cargo"; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: voxelsplat-*
           path: dist
