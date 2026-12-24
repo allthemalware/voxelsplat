@@ -1,11 +1,16 @@
 //! Files for game engines, written from a sprite sheet's JSON file (`docs/export.md`).
 //!
-//! This crate reads and returns text only: it reads no files and draws no images.
+//! This crate reads no files. Text formats come back as text, image formats as an
+//! `ImagePlan` that `ImagePlan::draw` turns into pixels.
 
 mod aseprite;
+mod gamemaker;
 mod godot;
+mod image;
+mod rpgmaker;
 mod sheet;
 mod texturepacker;
+mod tiled;
 
 use std::{fmt, ops::Range};
 
@@ -61,10 +66,20 @@ pub enum Format {
     Aseprite,
     TexturePacker,
     Godot,
+    GameMaker,
+    RpgMaker,
+    Tiled,
 }
 
 impl Format {
-    pub const ALL: [Format; 3] = [Format::Aseprite, Format::TexturePacker, Format::Godot];
+    pub const ALL: [Format; 6] = [
+        Format::Aseprite,
+        Format::TexturePacker,
+        Format::Godot,
+        Format::GameMaker,
+        Format::RpgMaker,
+        Format::Tiled,
+    ];
 
     /// The name used on the command line and in profiles.
     pub fn id(self) -> &'static str {
@@ -72,6 +87,9 @@ impl Format {
             Format::Aseprite => "aseprite",
             Format::TexturePacker => "texturepacker",
             Format::Godot => "godot",
+            Format::GameMaker => "gamemaker",
+            Format::RpgMaker => "rpgmaker",
+            Format::Tiled => "tiled",
         }
     }
 
@@ -81,6 +99,9 @@ impl Format {
             Format::Aseprite => "Aseprite JSON (Phaser)",
             Format::TexturePacker => "TexturePacker JSON (Phaser, PixiJS)",
             Format::Godot => "Godot 4 SpriteFrames",
+            Format::GameMaker => "GameMaker strips",
+            Format::RpgMaker => "RPG Maker character",
+            Format::Tiled => "Tiled tileset",
         }
     }
 
@@ -104,7 +125,7 @@ pub enum Content {
 }
 
 /// An image to cut from the sheet's images, for formats that want other cells than the
-/// sheet has. The caller does the drawing; this crate only says what goes where.
+/// sheet has. `draw` does the cutting; the caller reads and writes the files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImagePlan {
     /// The sheet image to cut from, as named in the sheet's `files`.
@@ -138,6 +159,9 @@ pub fn export(sheet: &Sheet, format: Format) -> Result<Vec<File>, ExportError> {
             texturepacker::write(sheet),
         ),
         Format::Godot => (format!("{}.tres", sheet.stem), godot::write(sheet)),
+        Format::GameMaker => return gamemaker::write(sheet),
+        Format::RpgMaker => return rpgmaker::write(sheet),
+        Format::Tiled => return tiled::write(sheet),
     };
     Ok(vec![File {
         name,
@@ -151,6 +175,15 @@ pub(crate) fn json_number(v: f64) -> Value {
         Value::from(v as i64)
     } else {
         Value::from(v)
+    }
+}
+
+/// A pixel position rounded to a whole number.
+pub(crate) fn origin_px(v: f64) -> Result<i64, ExportError> {
+    if v.is_finite() && v.abs() < 1e6 {
+        Ok((v + 0.5).floor() as i64)
+    } else {
+        Err(ExportError::new(format!("the origin {v} is out of range")))
     }
 }
 

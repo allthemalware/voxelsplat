@@ -44,7 +44,7 @@ voxelsplat-cli build game.json -o sprites
 | `settings` | Model settings, see [model.md](model.md); `sheet` sets the layout, see [sheet.md](sheet.md). Any of them may be left out. |
 | `palette` | The colours the finished image may use; see below. |
 | `variants` | Named changes, each with its own `settings` and `palette`. |
-| `exports` | Names of the engine formats to write beside every sheet, such as `["aseprite", "godot"]`; see [export.md](export.md). Top level only. |
+| `exports` | Names of the engine formats to write beside every sheet, such as `["aseprite", "godot"]` (also `texturepacker`, `gamemaker`, `rpgmaker` and `tiled`); see [export.md](export.md). Top level only. |
 | `models` | What to render. `file` is required. `name` starts the names of the written files; without it that is the file's name without its extension. Each model may have its own `settings`, `palette` and `variants`. |
 
 Paths are relative to the profile. Unknown fields at these levels are errors, so typing

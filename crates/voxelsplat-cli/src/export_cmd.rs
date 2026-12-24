@@ -5,15 +5,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use voxelsplat_core::png_io;
 use voxelsplat_export::{Content, Format, Sheet, export};
 
 use crate::model_cmd::write;
 
 pub const USAGE: &str =
     "  voxelsplat-cli export   <sheet.json>... --to <name>[,<name>]... [-o <dir>]
-                          (writes the files that Phaser, PixiJS and Godot read beside each
-                           sheet, or into <dir>; the names are aseprite, texturepacker and
-                           godot; see docs/export.md)";
+                          (writes the files that engines read beside each sheet, or into
+                           <dir>; the names are aseprite, texturepacker, godot, gamemaker,
+                           rpgmaker and tiled; the last three also read the sheet's image
+                           from beside the JSON file; see docs/export.md)";
 
 /// True for the commands this module runs.
 pub fn handles(command: &str) -> bool {
@@ -39,25 +41,55 @@ pub fn formats(names: &[String]) -> Result<Vec<Format>, String> {
 }
 
 /// The files of the given formats for one sheet's JSON. `stem` is the sheet's file name
-/// without `.json`.
+/// without `.json`. `image` returns the bytes of a PNG beside the sheet by its name.
 pub fn files_for(
     json: &str,
     stem: &str,
     formats: &[Format],
+    image: &dyn Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let sheet = Sheet::from_json(json, stem).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
+    // The sheet's image, read when the first file is cut from it.
+    let mut source = None;
     for &format in formats {
         for file in export(&sheet, format).map_err(|e| e.to_string())? {
             match file.content {
                 Content::Text(text) => files.push((file.name, text.into_bytes())),
-                Content::Image(_) => {
-                    return Err(format!("{}: images can't be written here", file.name));
+                Content::Image(plan) => {
+                    if plan.source != "color" {
+                        return Err(format!(
+                            "{}: no {} image to cut from",
+                            file.name, plan.source
+                        ));
+                    }
+                    let source = match &mut source {
+                        Some(source) => source,
+                        none => none.insert(decode(&sheet.image, image)?),
+                    };
+                    let (w, h, rgba) = plan
+                        .draw(&sheet, source.width, source.height, &source.rgba)
+                        .map_err(|e| format!("{}: {e}", sheet.image))?;
+                    let out = voxelsplat_core::render::Image {
+                        width: w,
+                        height: h,
+                        rgba,
+                    };
+                    let bytes = png_io::encode(&out).map_err(|e| format!("{}: {e}", file.name))?;
+                    files.push((file.name, bytes));
                 }
             }
         }
     }
     Ok(files)
+}
+
+fn decode(
+    name: &str,
+    image: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<voxelsplat_core::render::Image, String> {
+    let bytes = image(name)?;
+    png_io::decode(&bytes).map_err(|e| format!("{name} is not a readable PNG: {e}"))
 }
 
 #[derive(Default)]
@@ -108,7 +140,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Some(dir) => PathBuf::from(dir),
             None => file.parent().map(Path::to_path_buf).unwrap_or_default(),
         };
-        for (name, bytes) in files_for(&text, stem, &formats).map_err(|e| format!("{path}: {e}"))? {
+        let beside = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        let image = |name: &str| {
+            fs::read(beside.join(name)).map_err(|e| format!("could not read {name}: {e}"))
+        };
+        for (name, bytes) in
+            files_for(&text, stem, &formats, &image).map_err(|e| format!("{path}: {e}"))?
+        {
             written.push((folder.join(name), bytes));
         }
     }

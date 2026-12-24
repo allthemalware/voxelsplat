@@ -41,8 +41,8 @@ const USAGE: &str = "usage:
                           (renders every model of a game profile in every variant;
                            see docs/profile.md)
   voxelsplat-cli export   <sheet.json>... --to <name>[,<name>]... [-o <dir>]
-                          (writes the frame lists that Phaser, PixiJS and Godot read;
-                           see docs/export.md)
+                          (writes the files that Phaser, PixiJS, Godot, GameMaker,
+                           RPG Maker and Tiled read; see docs/export.md)
   voxelsplat-cli match    <image.png>... [-o <game.json>] [--colours N] [--colors N] [--tile N]
                           (reads the palette, pixel size and outline colour of a game's art
                            and writes a starting profile; without -o it prints the profile;

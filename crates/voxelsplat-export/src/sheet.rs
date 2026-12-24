@@ -33,6 +33,10 @@ pub struct Sheet {
     pub normal_screen: bool,
     pub image_size: [u32; 2],
     pub frame_size: [u32; 2],
+    /// Pixels between the image's edge and the first cell.
+    pub margin: u32,
+    /// Pixels between two cells.
+    pub spacing: u32,
     /// Where the model's origin lies in a cell.
     pub origin: [f64; 2],
     /// The top left corner of every cell.
@@ -342,6 +346,14 @@ impl Sheet {
             }
         };
 
+        let margin = match field(&o, "margin") {
+            Some(v) => whole(v, "margin")?,
+            None => 0,
+        };
+        let spacing = match field(&o, "spacing") {
+            Some(v) => whole(v, "spacing")?,
+            None => 0,
+        };
         let views = view_names(&o)?;
         let clips = read_clips(&o, stem, views.len())?;
         let frames = read_frames(&o, &clips, views.len(), frame_size)?;
@@ -390,6 +402,8 @@ impl Sheet {
             normal_screen,
             image_size,
             frame_size,
+            margin,
+            spacing,
             origin,
             frames,
             clips,

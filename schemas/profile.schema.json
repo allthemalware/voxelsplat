@@ -13,7 +13,7 @@
     "variants": { "$ref": "#/$defs/variants" },
     "exports": {
       "type": "array",
-      "items": { "enum": ["aseprite", "texturepacker", "godot"] },
+      "items": { "enum": ["aseprite", "texturepacker", "godot", "gamemaker", "rpgmaker", "tiled"] },
       "uniqueItems": true
     },
     "models": {

@@ -135,16 +135,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let sheets = render_model(&model, &settings, opts.threads)
                 .map_err(|e| format!("{} ({}): {e}", entry.name, entry.file))?;
             for sheet in &sheets {
-                for (name, bytes) in sheet.files().map_err(|e| e.to_string())? {
+                let written = sheet.files().map_err(|e| e.to_string())?;
+                // The sheet's own images, for the exports that cut new ones from it.
+                let image = |name: &str| {
+                    written
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, bytes)| bytes.clone())
+                        .ok_or_else(|| format!("{name} was not rendered"))
+                };
+                for (name, bytes) in &written {
                     if let Some(stem) = name.strip_suffix(".json").filter(|_| !exports.is_empty()) {
-                        let json = String::from_utf8_lossy(&bytes);
-                        for (extra, content) in export_cmd::files_for(&json, stem, &exports)
+                        let json = String::from_utf8_lossy(bytes);
+                        for (extra, content) in export_cmd::files_for(&json, stem, &exports, &image)
                             .map_err(|e| format!("{name}: {e}"))?
                         {
                             files.push((folder.join(extra), content));
                         }
                     }
-                    files.push((folder.join(name), bytes));
+                    files.push((folder.join(name), bytes.clone()));
                 }
             }
         }

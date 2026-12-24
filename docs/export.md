@@ -15,6 +15,12 @@ In a [game profile](profile.md) `"exports": ["aseprite", "godot"]` makes `build`
 | `aseprite` | `<sheet>.aseprite.json` | Phaser (`load.aseprite`), and importers for Aseprite's JSON in other engines |
 | `texturepacker` | `<sheet>.atlas.json` | Phaser (`load.atlas`), PixiJS (`Assets.load`), and whatever else reads TexturePacker's "JSON (Hash)" |
 | `godot` | `<sheet>.tres` | Godot 4, as the `SpriteFrames` of an `AnimatedSprite2D` |
+| `gamemaker` | `<sheet>_<view>_strip<frames>.png` for each animation, and `<sheet>.gamemaker.txt` | GameMaker |
+| `rpgmaker` | `$<sheet>.png` | RPG Maker MZ and MV, in `img/characters` |
+| `tiled` | `<sheet>.tsx` | Tiled, and engines that read its tilesets |
+
+The first three are tested in Phaser, PixiJS and Godot. The other three follow those programs' documentation and source
+code, but have not been opened in them yet. Please report what doesn't work.
 
 Any [sheet file](sheet.md) works, also format 1 and those of the Blender extension.
 
@@ -64,3 +70,27 @@ $Fox.offset = -origin
 
 The file names its images relative to itself, so the folder can be anywhere in the project. It needs nothing from
 voxelsplat in the game.
+
+### GameMaker
+
+Drag the strips into the Asset Browser: the end of the name tells GameMaker how many frames to cut. If a strip arrives as one
+picture, use Image > Import Strip Image in the sprite editor with the number of frames in the name. GameMaker does not read
+the origin or the speed from a picture, so `<sheet>.gamemaker.txt` lists them for every sprite.
+
+A sheet of one clip names its strips `<sheet>_<view>_strip8.png`, one of several clips `<sheet>_<clip>_<view>_strip8.png`.
+Without several views the view is left out. Characters other than letters, digits and `_` become `_`.
+
+### RPG Maker
+
+A character has four directions and three pictures of each, played as 1, 2, 3, 2; the second is also shown while
+standing. So the sheet needs the views `tilt_down`, `tilt_left`, `tilt_right` and `tilt_up` (or `front`, `left`, `right` and `back`
+of the front camera), and each clip becomes a file of its own: `$<sheet>.png`, or `$<sheet>_<clip>.png` if there are several.
+The pictures are the frames at the start, a quarter and half of the clip, which in most walks are one step, the legs passing each
+other and the other step. If the sheet has a clip with `idle` in its name, its first frame is the second picture of the others.
+
+RPG Maker centres a picture on its tile, so the cells are widened until the origin is in the middle.
+
+### Tiled
+
+Open the `.tsx` in Tiled or add it to a map as an external tileset. The first tile of each animation plays it and has its name as the
+property `animation`. Placed as an object, the character stands on the object's position.
