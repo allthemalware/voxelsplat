@@ -201,6 +201,11 @@ export class Engine {
     });
   }
 
+  /** The colours of a palette file (.hex, .gpl, .pal or PNG bytes) as `[[r, g, b], ...]`. */
+  palette(bytes) {
+    return this.#guard(() => JSON.parse(decoder.decode(this.#with(bytes, (ptr, len) => this.#take(this.exports.vs_palette(ptr, len))))));
+  }
+
   /** PNG bytes of an RGBA image scaled by a whole factor, from the renderer's encoder. */
   png(width, height, rgba, scale = 1) {
     const input = new Uint8Array(12 + rgba.length);

@@ -385,6 +385,7 @@ dependencies = [
  "serde_json",
  "voxelsplat-contract",
  "voxelsplat-core",
+ "voxelsplat-model",
 ]
 
 [[package]]

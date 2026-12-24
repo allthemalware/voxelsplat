@@ -15,6 +15,14 @@ const TOWARD = {
   top: new THREE.Vector3(-0.001, 0, 1).normalize(),
 };
 
+/** The direction towards the viewer of a tilted camera, which stands on +X above the floor. */
+function tiltToward({ ground = 0.5, height }) {
+  const upright = height ?? Math.sqrt(Math.max(0, 1 - ground * ground));
+  // Keep a hair off straight down so the orbit controls keep +Z up.
+  const elevation = Math.min(Math.atan2(ground, upright), Math.PI / 2 - 0.001);
+  return new THREE.Vector3(Math.cos(elevation), 0, Math.sin(elevation));
+}
+
 /** Frees the GPU copies of a model's geometry, materials and textures. */
 function release(root) {
   root.traverse((object) => {
@@ -71,11 +79,14 @@ export class Viewer {
 
   /**
    * Shows `root` in its current pose, with the tile grid and front arrow of `fit`, seen
-   * from the sprite camera `kind` turned by `turns` quarter turns; with the same model,
-   * fit, camera and turns as last time it only redraws. `root` gets this viewer's scene as its parent,
+   * from the sprite `camera` (`kind`, `rotation_steps`, and for a tilted camera `ground`
+   * and `height`, or a `turn` of `step/of` of a full turn); with the same model, fit and
+   * camera as last time it only redraws. `root` gets this viewer's scene as its parent,
    * which has no transform, so posing is unaffected.
    */
-  show(root, fit, turns = 0, kind = "iso") {
+  show(root, fit, camera = {}) {
+    const { kind = "iso", rotation_steps: turns = 0, turn = null } = camera;
+    const key = JSON.stringify([kind, turns, turn, camera.ground ?? null, camera.height ?? null]);
     if (!this.renderer) return;
     if (this.model !== root) {
       if (this.model) {
@@ -84,14 +95,13 @@ export class Viewer {
       }
       this.model = root;
       this.scene.add(root);
-    } else if (this.fit === fit && this.turns === turns && this.kind === kind) {
+    } else if (this.fit === fit && this.key === key) {
       // Same framing: keep the user's orbit and draw the new pose.
       this.draw();
       return;
     }
     this.fit = fit;
-    this.turns = turns;
-    this.kind = kind;
+    this.key = key;
     this.helpers.clear();
     // Scene space back to the model's own space.
     const toModel = fit.matrix.clone().invert();
@@ -105,8 +115,9 @@ export class Viewer {
     const front = new THREE.Vector3(1, 0, 0).transformDirection(toModel);
     this.helpers.add(new THREE.ArrowHelper(front, ground, tile * (fit.size[0] / 2 + 0.8), 0xd4e09b, tile * 0.3, tile * 0.18));
     // Look from the sprite camera, turned by the view's quarter turns.
-    const turn = new THREE.Matrix4().makeRotationZ((-turns * Math.PI) / 2);
-    const toward = (TOWARD[kind] ?? TOWARD.iso).clone().applyMatrix4(turn).transformDirection(toModel);
+    const angle = turn ? (-2 * Math.PI * turn.step) / turn.of : (-turns * Math.PI) / 2;
+    const toward = (kind === "tilt" ? tiltToward(camera) : TOWARD[kind] ?? TOWARD.iso)
+      .clone().applyMatrix4(new THREE.Matrix4().makeRotationZ(angle)).transformDirection(toModel);
     const up = new THREE.Vector3(0, 0, 1).transformDirection(toModel);
     const centre = new THREE.Vector3(0, 0, fit.size[2] / 2).applyMatrix4(toModel);
     this.half = tile * (0.6 * Math.hypot(...fit.size) + 0.4);

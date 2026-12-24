@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { inflateSync } from "node:zlib";
 import { findBrowser, linkBytes, waitStatus, withPage } from "./browser.mjs";
 import { ROOT, unzip } from "./helpers.mjs";
 import { rigidModel, skinnedModel } from "./models.mjs";
@@ -105,6 +106,81 @@ test("the page renders sheets the CLI reproduces", { skip: !browser && "no Chrom
         assert.deepEqual(errors, []);
       });
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** The pixels of an 8-bit RGBA PNG, as `{width, height, rgba}`. */
+function decodePng(bytes) {
+  let at = 8;
+  let header = null;
+  const data = [];
+  while (at < bytes.length) {
+    const length = bytes.readUInt32BE(at);
+    const type = bytes.toString("latin1", at + 4, at + 8);
+    const body = bytes.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") header = { width: body.readUInt32BE(0), height: body.readUInt32BE(4), depth: body[8], colour: body[9] };
+    if (type === "IDAT") data.push(body);
+    at += 12 + length;
+  }
+  assert.deepEqual([header.depth, header.colour], [8, 6]);
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = header.width * 4;
+  const rgba = Buffer.alloc(stride * header.height);
+  for (let y = 0; y < header.height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i++) {
+      const x = raw[y * (stride + 1) + 1 + i];
+      const left = i >= 4 ? rgba[y * stride + i - 4] : 0;
+      const up = y ? rgba[(y - 1) * stride + i] : 0;
+      const corner = y && i >= 4 ? rgba[(y - 1) * stride + i - 4] : 0;
+      const predictor = [0, left, up, (left + up) >> 1, (() => {
+        const p = left + up - corner;
+        const [pl, pu, pc] = [Math.abs(p - left), Math.abs(p - up), Math.abs(p - corner)];
+        return pl <= pu && pl <= pc ? left : pu <= pc ? up : corner;
+      })()][filter];
+      rgba[y * stride + i] = (x + predictor) & 255;
+    }
+  }
+  return { width: header.width, height: header.height, rgba };
+}
+
+test("eight top-down directions with a loaded palette give a sheet in the palette's colours", { skip: !browser && "no Chromium-family browser found" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "voxelsplat-web-"));
+  try {
+    const model = join(dir, "rigid.glb");
+    writeFileSync(model, rigidModel());
+    const palette = join(dir, "night.hex");
+    const colours = [[20, 12, 28], [133, 149, 161], [210, 170, 153], [208, 70, 72]];
+    writeFileSync(palette, colours.map(([r, g, b]) => [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")).join("\n") + "\n");
+    await withPage(async ({ page, errors }) => {
+      await (await page.$("#files")).uploadFile(model);
+      await waitStatus(page, ["ready"]);
+      await page.click('[data-angles="tilt8"]');
+      await (await page.$("#lock-file")).uploadFile(palette);
+      await page.waitForFunction(() => document.querySelector("#lock-count").textContent.startsWith("4 colours"));
+      assert.equal(await page.$$eval("#lock-swatches li", (items) => items.length), 4);
+      await waitStatus(page, ["ready"]);
+      await page.click("#render");
+      await waitStatus(page, ["rendered"]);
+
+      const sidecar = JSON.parse((await linkBytes(page, 'a[download="rigid_Swing.json"]')).toString());
+      assert.equal(sidecar.rows.length, 8);
+      assert.deepEqual(sidecar.rows.map((r) => r.name), [
+        "tilt_down", "tilt_down_right", "tilt_right", "tilt_up_right", "tilt_up", "tilt_up_left", "tilt_left", "tilt_down_left",
+      ]);
+      const { rgba } = decodePng(await linkBytes(page, 'a[download="rigid_Swing.png"]'));
+      const allowed = new Set(colours.map(String));
+      let drawn = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (!rgba[i + 3]) continue;
+        drawn++;
+        assert.ok(allowed.has(String([rgba[i], rgba[i + 1], rgba[i + 2]])), `colour ${rgba.subarray(i, i + 3)} is not in the palette`);
+      }
+      assert.ok(drawn > 0);
+      assert.deepEqual(errors, []);
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

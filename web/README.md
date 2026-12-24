@@ -29,13 +29,21 @@ pixels as the Blender extension and the command-line tool.
 5. Tick the angles to render, each one a row of the sheet: the four isometric
    corners (front-right, back-right, back-left, front-left) and the flat front,
    right, back, left and top. **Isometric set**, **Cube sides** and **All** tick
-   those sets at once. There is no view from below.
+   those sets at once. There is no view from below. The **Top-down** group adds eight
+   directions (down, down-right, right and so on) seen from above at a **View** you
+   choose, from low to oblique, with **8 directions** and **4 directions** to tick them
+   at once; the isometric group also has the four in-between corners. Scenes that use
+   these are written as format 1.6.0.
 6. Choose the rest of the look (tile and splat size, outline and separation lines
    between parts or colours, lighting, speckle, ASCII) and the output (auxiliary
    passes, including specular, and scale). Tile px follows the voxels per
    tile while it matches them, one splat per voxel; a note shows how many pixels a
    voxel covers and offers to match them again. The preview shows the current frame
    as you change settings, with the sheet's expected size.
+   **Sort by depth** draws what is nearer over what is behind it, so floors do not cover
+   props. **Limit colours** loads a palette file (`.hex`, `.gpl`, `.pal` or a PNG) and
+   draws every sprite in only those colours, optionally dithered; a file that cannot be
+   read shows its error and keeps the palette already loaded.
 7. **Render sprite sheet** draws every frame on all CPU cores and offers the
    sheets, a JSON sidecar, a ZIP of everything, and the frame scenes for the CLI.
 

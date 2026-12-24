@@ -21,12 +21,23 @@ export const LOOK_PATTERNS = [
 /** Patterns whose `axis` matters. */
 export const AXIS_PATTERNS = ["grain", "strata"];
 
+/** The version a scene needs once it uses a tilted camera, a turn, a drawing order or a palette lock. */
+export const FORMAT_VERSION_TILT = "1.6.0";
+
 /** The render fields that need scene format 1.5. */
 const LOOK_FIELDS = ["looks", "role_looks", "surfaces", "role_outlines", "separation"];
 
+/** The render fields that need scene format 1.6. */
+const TILT_FIELDS = ["sort", "palette_lock"];
+
 /** The format version a scene with this `render` object is written under. */
-export const formatVersion = (render) =>
-  LOOK_FIELDS.some((key) => render && render[key] !== undefined) ? FORMAT_VERSION_LOOKS : FORMAT_VERSION;
+export function formatVersion(render) {
+  if (!render) return FORMAT_VERSION;
+  const camera = render.camera;
+  if (camera && (camera.kind === "tilt" || camera.turn !== undefined)) return FORMAT_VERSION_TILT;
+  if (TILT_FIELDS.some((key) => render[key] !== undefined)) return FORMAT_VERSION_TILT;
+  return LOOK_FIELDS.some((key) => render[key] !== undefined) ? FORMAT_VERSION_LOOKS : FORMAT_VERSION;
+}
 
 /** Character ramps for ASCII texturing, darkest first (as in the Blender panel). */
 export const ASCII_RAMPS = {
@@ -105,21 +116,47 @@ export function partRoles(assignment, names) {
  */
 export const ANGLES = [
   { id: "iso_front_right", group: "iso", label: "Front-right", name: "Iso front-right", kind: "iso", turns: 0 },
+  { id: "iso_right", group: "iso", label: "Right", name: "Iso right", kind: "iso", turns: 0, turn: { step: 1, of: 8 } },
   { id: "iso_back_right", group: "iso", label: "Back-right", name: "Iso back-right", kind: "iso", turns: 1 },
+  { id: "iso_back", group: "iso", label: "Back", name: "Iso back", kind: "iso", turns: 0, turn: { step: 3, of: 8 } },
   { id: "iso_back_left", group: "iso", label: "Back-left", name: "Iso back-left", kind: "iso", turns: 2 },
+  { id: "iso_left", group: "iso", label: "Left", name: "Iso left", kind: "iso", turns: 0, turn: { step: 5, of: 8 } },
   { id: "iso_front_left", group: "iso", label: "Front-left", name: "Iso front-left", kind: "iso", turns: 3 },
+  { id: "iso_front", group: "iso", label: "Front", name: "Iso front", kind: "iso", turns: 0, turn: { step: 7, of: 8 } },
   { id: "front", group: "flat", label: "Front", name: "Front", kind: "front", turns: 0 },
   { id: "right", group: "flat", label: "Right", name: "Right side", kind: "front", turns: 1 },
   { id: "back", group: "flat", label: "Back", name: "Back", kind: "front", turns: 2 },
   { id: "left", group: "flat", label: "Left", name: "Left side", kind: "front", turns: 3 },
   { id: "top", group: "flat", label: "Top", name: "Top", kind: "top", turns: 0 },
+  ...["down", "down_right", "right", "up_right", "up", "up_left", "left", "down_left"].map((direction, step) => {
+    const words = direction.replace("_", "-");
+    return {
+      id: `tilt_${direction}`, group: "tilt", label: words[0].toUpperCase() + words.slice(1), name: `Top-down ${words}`,
+      kind: "tilt", turns: 0, turn: { step, of: 8 },
+    };
+  }),
 ];
 
 /** Named sets of angles. */
 export const ANGLE_SETS = {
   iso: ["iso_front_right", "iso_back_right", "iso_back_left", "iso_front_left"],
+  iso8: ["iso_front_right", "iso_right", "iso_back_right", "iso_back", "iso_back_left", "iso_left", "iso_front_left", "iso_front"],
   sides: ["front", "right", "back", "left", "top"],
+  tilt8: ANGLES.filter((a) => a.group === "tilt").map((a) => a.id),
+  tilt4: ["tilt_down", "tilt_right", "tilt_up", "tilt_left"],
   all: ANGLES.map((a) => a.id),
+};
+
+/**
+ * How steeply a tilted camera looks down: `ground` is how tall a floor tile looks as a
+ * share of its width, `height` the same for an upright tile (a true orthographic view
+ * when left out).
+ */
+export const TILT_VIEWS = {
+  low: { label: "Low", ground: 0.35 },
+  three_quarter: { label: "Three-quarter", ground: 0.5 },
+  high: { label: "High", ground: 0.7 },
+  oblique: { label: "Oblique (floors and walls full size)", ground: 1, height: 1 },
 };
 
 /** The contract `render` object for one view: the camera `kind` turned by `rotationSteps`. */
@@ -154,6 +191,27 @@ export function renderSettings(look, palette, rotationSteps = 0, kind = look.cam
     };
   }
   addLooks(render, look, palette);
+  return render;
+}
+
+/**
+ * The `render` object of one angle of the sheet: the older angles as `renderSettings`
+ * writes them; a turn, a tilt view, the drawing order and the palette lock (`look.sort`,
+ * `look.tiltView`, `look.lockColours`, `look.lockDither`) only where they are set.
+ */
+export function angleSettings(look, palette, angle) {
+  const render = renderSettings(look, palette, angle.turns, angle.kind);
+  if (angle.turn) render.camera.turn = { ...angle.turn };
+  if (angle.kind === "tilt") {
+    const view = TILT_VIEWS[look.tiltView] ?? TILT_VIEWS.three_quarter;
+    render.camera.ground = view.ground;
+    if (view.height !== undefined) render.camera.height = view.height;
+  }
+  if (look.sort && look.sort !== "part") render.sort = look.sort;
+  if (look.lockColours?.length) {
+    render.palette_lock = { colors: look.lockColours };
+    if (look.lockDither) render.palette_lock.dither = "ordered";
+  }
   return render;
 }
 

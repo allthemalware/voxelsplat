@@ -2,11 +2,12 @@
 // download it. Models are read and rendered here, in the browser.
 
 import { fromHex, toHex } from "./colours.js";
+import { Engine } from "./engine.js";
 import { ACCEPT, loadModel, readPixels } from "./model.js";
 import { LocalPool, Pool } from "./pool.js";
 import { AbortError, colourRole, Project } from "./project.js";
 import { FACINGS } from "./sampler.js";
-import { ANGLE_SETS, ANGLES, ASCII_RAMPS, AXIS_PATTERNS, LIGHTINGS, LOOK_PATTERNS, renderSettings } from "./scene.js";
+import { ANGLE_SETS, ANGLES, ASCII_RAMPS, AXIS_PATTERNS, LIGHTINGS, LOOK_PATTERNS, TILT_VIEWS, angleSettings } from "./scene.js";
 import { baseName, cliNote, PASS_SUFFIX, scenePath, sidecar, sidecarText } from "./sheet.js";
 import { Viewer } from "./viewer.js";
 import { zip } from "./zip.js";
@@ -29,6 +30,9 @@ const app = {
   playing: false,
   voxels: 16,
   urls: [],
+  lock: [],
+  lockName: "",
+  engine: null,
 };
 
 // ---------------------------------------------------------------------------- status
@@ -110,6 +114,10 @@ function readSettings() {
       px: int("separation-px", 1, 16, 1),
     },
     angles: checkedAngles(),
+    tiltView: $("tilt-view").value,
+    sort: on("sort") ? "splat" : "part",
+    lockColours: app.lock,
+    lockDither: on("lock-dither"),
     tilePx: int("tile-px", 1, 4096, 32),
     splatPx: int("splat-px", 1, 64, 2),
     paddingPx: int("padding", 0, 64, 2),
@@ -185,7 +193,7 @@ function viewsOf(s) {
   });
   return s.angles.map((id) => {
     const angle = angleOf(id);
-    return renderSettings(s, palette, angle.turns, angle.kind);
+    return angleSettings(s, palette, angle);
   });
 }
 
@@ -314,8 +322,7 @@ function showSheetFrame() {
   paint();
   // Keep the 3D view on the same pose.
   app.project.rig.pose(app.sheet.clip, times[frame], { inPlace: app.sheet.s.inPlace });
-  const { kind, rotation_steps: turns } = app.sheet.views[row].camera;
-  app.viewer.show(app.project.rig.root, app.sheet.prepared.fit, turns, kind);
+  app.viewer.show(app.project.rig.root, app.sheet.prepared.fit, app.sheet.views[row].camera);
 }
 
 function sheetCurrent(s) {
@@ -339,7 +346,7 @@ function updateScrub(s) {
     row.dataset.angles = s.angles.join();
   }
   row.disabled = names.length < 2;
-  const flat = s.angles.some((id) => angleOf(id).kind !== "iso");
+  const flat = s.angles.some((id) => !["iso", "tilt"].includes(angleOf(id).kind));
   $("angle-info").textContent = `${names.length} angle${names.length === 1 ? "" : "s"}, a sheet row each.` +
     (flat && s.lighting === "faces" ? " Face shading only shades the isometric angles: pick a light to shade the flat ones." : "");
   const clip = clipOf(s);
@@ -383,7 +390,7 @@ async function preview() {
     showCell(cells[row]);
     showSheetEstimate(s, cells, times.length);
     $("preview-note").textContent = "one frame · render the sheet to play it";
-    app.viewer.show(app.project.rig.root, prepared.fit, view.camera.rotation_steps, view.camera.kind);
+    app.viewer.show(app.project.rig.root, prepared.fit, view.camera);
     setStatus("ready");
   });
 }
@@ -692,7 +699,9 @@ function fillSelects() {
   $("lighting").replaceChildren(...Object.entries(LIGHTINGS).map(([value, l]) => new Option(l.label, value)));
   $("ascii-ramp").replaceChildren(...Object.entries(ASCII_RAMPS).map(([value, [label]]) => new Option(label, value)));
   $("files").accept = ACCEPT;
-  for (const group of ["iso", "flat"]) {
+  $("tilt-view").replaceChildren(...Object.entries(TILT_VIEWS).map(([value, v]) => new Option(v.label, value)));
+  $("tilt-view").value = "three_quarter";
+  for (const group of ["iso", "tilt", "flat"]) {
     $(`angles-${group}`).replaceChildren(...ANGLES.filter((a) => a.group === group).map((angle) => {
       const label = document.createElement("label");
       label.className = "check";
@@ -706,6 +715,21 @@ function fillSelects() {
       return label;
     }));
   }
+}
+
+/** The loaded palette as swatches with their number. */
+function showLock() {
+  const colours = app.lock;
+  $("lock-swatches").replaceChildren(...colours.map((rgb) => {
+    const li = document.createElement("li");
+    li.style.background = toHex(rgb);
+    li.title = toHex(rgb);
+    return li;
+  }));
+  $("lock-count").textContent = colours.length
+    ? `${plural(colours.length, "colour")} from ${app.lockName}` : "Any colour. Open a palette file to draw only its colours.";
+  $("lock-clear").disabled = !colours.length;
+  $("lock-dither").disabled = !colours.length;
 }
 
 function wire() {
@@ -746,7 +770,7 @@ function wire() {
   };
   form.addEventListener("input", (event) => {
     const target = event.target;
-    if (target.id === "files") return;
+    if (target.id === "files" || target.id === "lock-file") return;
     if (target.id === "colour-count") buildSwatches();
     if (target.id === "voxels") followVoxels();
     if (target.dataset.field === "look") {
@@ -764,6 +788,28 @@ function wire() {
       changed();
     });
   }
+  $("lock-file").addEventListener("change", async (event) => {
+    const [file] = event.target.files;
+    event.target.value = "";
+    if (!file) return;
+    try {
+      app.engine ??= await Engine.load(WASM_URL);
+      const colours = app.engine.palette(new Uint8Array(await file.arrayBuffer()));
+      app.lock = colours;
+      app.lockName = file.name;
+      showLock();
+      changed();
+    } catch (error) {
+      // A trapped module is replaced on the next file; the palette already loaded stays.
+      if (error.fatal) app.engine = null;
+      message(`${file.name}: ${error.message}`, "error");
+    }
+  });
+  $("lock-clear").addEventListener("click", () => {
+    app.lock = [];
+    showLock();
+    changed();
+  });
   $("match-tile").addEventListener("click", () => {
     $("tile-px").value = String(int("voxels", 1, 256, 16) * int("splat-px", 1, 64, 2));
     changed();
@@ -785,6 +831,7 @@ async function start() {
   fillSelects();
   wire();
   app.voxels = int("voxels", 1, 256, 16);
+  showLock();
   showPixelInfo(readSettings());
   setStatus("starting");
   app.viewer = new Viewer($("viewer"));

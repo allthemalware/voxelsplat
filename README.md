@@ -87,7 +87,7 @@ The goal is a tool anyone can use to make art in this style, not only for one ga
 - A **Blender extension** (4.2 or newer): model and animate rigid parts with a few naming conventions, then preview the current frame or export a PNG or sprite sheet.
 - A **deterministic Rust renderer** that writes PNG sprite sheets, metadata and auxiliary maps (normal, depth, part ID, emission, specular). The same input gives the same bytes on every machine and thread count.
 - A **command-line tool** and a **C interface** around that renderer.
-- A **[web page](https://allthemalware.github.io/voxelsplat/)** that turns an animated glTF, FBX or OBJ model into sprite sheets without Blender. It runs the same renderer, compiled to WebAssembly, entirely in the browser (see [web/README.md](web/README.md)).
+- A **[web page](https://allthemalware.github.io/voxelsplat/)** that turns an animated glTF, FBX or OBJ model into sprite sheets without Blender. It runs the same renderer, compiled to WebAssembly, entirely in the browser (see [web/README.md](web/README.md)). It offers eight top-down directions, depth sorting and a palette file to limit the colours to.
 
 A live preview window and a faster GPU preview inside Blender are planned; see [PLAN.md](PLAN.md).
 

@@ -142,10 +142,14 @@
           <span class="presets">
             <button type="button" data-angles="iso" title="The four isometric corners">Isometric set</button>
             <button type="button" data-angles="sides" title="Front, right, back, left and top">Cube sides</button>
+            <button type="button" data-angles="tilt8" title="Eight top-down directions">8 directions</button>
+            <button type="button" data-angles="tilt4" title="Down, right, up and left from above">4 directions</button>
             <button type="button" data-angles="all">All</button>
           </span>
         </div>
         <div class="angle-group"><span class="group-name">Isometric</span><div class="checks" id="angles-iso"></div></div>
+        <div class="angle-group"><span class="group-name">Top-down</span><div class="checks" id="angles-tilt"></div>
+          <label>View <select id="tilt-view" title="How steeply the top-down angles look down"></select></label></div>
         <div class="angle-group"><span class="group-name">Flat</span><div class="checks" id="angles-flat"></div></div>
         <p class="hint" id="angle-info"></p>
       </div>
@@ -177,6 +181,23 @@
         <option value="fnv">Standard</option>
         <option value="gorecraft">Gorecraft</option>
       </select></label>
+      <div class="checks">
+        <label class="check" title="Draws what is nearer the camera over what is behind it, splat by splat, which keeps floors from covering props"><input type="checkbox" id="sort"> Sort by depth</label>
+      </div>
+      <div class="lock" role="group" aria-labelledby="lock-title">
+        <div class="angles-head">
+          <span id="lock-title">Limit colours</span>
+          <span class="presets">
+            <label class="file" title="A .hex, .gpl, .pal or PNG palette">Open palette<input type="file" id="lock-file" accept=".hex,.gpl,.pal,.png"></label>
+            <button type="button" id="lock-clear" disabled>Clear</button>
+          </span>
+        </div>
+        <ol class="lock-swatches" id="lock-swatches"></ol>
+        <p class="hint" id="lock-count"></p>
+        <div class="checks">
+          <label class="check" title="Mixes neighbouring palette colours in a fixed pattern instead of picking the nearest"><input type="checkbox" id="lock-dither"> Dither</label>
+        </div>
+      </div>
       <div class="checks">
         <label class="check"><input type="checkbox" id="ascii"> Draw as characters (ASCII)</label>
       </div>

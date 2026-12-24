@@ -44,6 +44,7 @@ export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, vie
       ...(names?.[row] ? { name: names[row] } : {}),
       camera: view.camera.kind,
       rotation_steps: view.camera.rotation_steps,
+      ...(view.camera.turn ? { turn: view.camera.turn } : {}),
     })),
     image_size: [sheet.width * s, sheet.height * s],
     scale,

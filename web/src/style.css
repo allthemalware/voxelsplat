@@ -220,7 +220,26 @@ label.check { flex-direction: row; align-items: center; gap: 7px; cursor: pointe
 .presets button { padding: 2px 8px; font-size: 11px; }
 .angle-group { display: flex; flex-direction: column; gap: 5px; }
 .group-name { color: var(--ui-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; }
-.angle-group .checks { gap: 6px 14px; }
+.angle-group .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5em, 1fr)); gap: 6px 14px; }
+/* A file input that looks like the small buttons beside it. */
+.file {
+  position: relative;
+  display: inline-block;
+  padding: 2px 8px;
+  color: var(--ui-fg);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--ui-fg) 6%, #000);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.file:hover { border-color: var(--ui-fg); color: var(--ui-bright); }
+.file:focus-within { outline: 1px solid var(--ui-fg); outline-offset: 1px; }
+.file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.lock { display: flex; flex-direction: column; gap: 6px; }
+.lock-swatches { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 3px; }
+.lock-swatches:empty { display: none; }
+.lock-swatches li { width: 16px; height: 16px; border: 1px solid var(--line); }
 
 select, input[type="number"], input[type="text"] {
   width: 100%;

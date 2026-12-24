@@ -34,6 +34,8 @@
 //!   `u32` columns, `i32` origin x, `i32` origin y in a cell, `u32` frame count, per
 //!   frame `u32` x, y, width and height in the sheet, then the sheet's RGBA pixels.
 //! - PNG input (`vs_png`): `u32` width, `u32` height, `u32` scale (1 to 64), RGBA.
+//! - palette file (`vs_palette`): the file's bytes; the result is the colours as JSON,
+//!   `[[r,g,b],...]`.
 
 use std::collections::BTreeMap;
 
@@ -499,6 +501,15 @@ pub fn png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     out.finish()
 }
 
+/// The colours of a palette file (`.hex`, GIMP, JASC or PNG) as JSON `[[r,g,b],...]`.
+pub fn palette(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let colours = voxelsplat_model::parse_palette(bytes).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&colours).map_err(|e| e.to_string())?;
+    let mut out = Writer::new(text.len());
+    out.raw(text.as_bytes());
+    out.finish()
+}
+
 /// Versions and limits as JSON: the crate, the scene format it writes, the most cells
 /// one part may span and the largest image it draws or packs.
 pub fn info() -> Result<Vec<u8>, String> {
@@ -523,7 +534,7 @@ mod exports {
 
     use voxelsplat_core::render::DepthRange;
 
-    use super::{Engine, info, pack, png};
+    use super::{Engine, info, pack, palette, png};
 
     thread_local! {
         static ENGINE: RefCell<Engine> = RefCell::new(Engine::default());
@@ -668,6 +679,11 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn vs_png(ptr: *const u8, len: usize) -> *mut u8 {
         buffer(png(input(ptr, len)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_palette(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(palette(input(ptr, len)))
     }
 }
 
@@ -973,6 +989,13 @@ mod tests {
         );
         input[8] = 0;
         assert!(png(&input).is_err());
+    }
+
+    #[test]
+    fn palettes_come_back_as_json() {
+        let out = palette(b"#1a1c2c\n5d275d\n").unwrap();
+        assert_eq!(&out[4..], b"[[26,28,44],[93,39,93]]");
+        assert!(palette(b"no colours here").unwrap_err().contains("line 1"));
     }
 
     #[test]
