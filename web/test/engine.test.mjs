@@ -73,7 +73,7 @@ test("new settings render another view of a built scene", async () => {
 test("sheets pack like the CLI and PNGs scale by whole pixels", async () => {
   const engine = await Engine.load(wasmBytes());
   const solid = (w, h, value, origin) => ({ width: w, height: h, origin, rgba: new Uint8Array(w * h * 4).fill(value) });
-  const sheet = engine.packSheet([solid(2, 3, 7, [0, 3]), solid(4, 2, 9, [2, 2])], 2);
+  const sheet = engine.packSheet([solid(2, 3, 7, [0, 3]), solid(4, 2, 9, [2, 2])], { lines: [2] });
   assert.deepEqual([sheet.width, sheet.height, sheet.cellWidth, sheet.cellHeight], [8, 3, 4, 3]);
   assert.deepEqual(sheet.origin, [2, 3]);
   assert.deepEqual(sheet.frames, [{ x: 2, y: 0, width: 2, height: 3 }, { x: 4, y: 1, width: 4, height: 2 }]);

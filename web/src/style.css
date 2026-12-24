@@ -168,6 +168,8 @@ h2, legend {
 .results h2 { margin: 0; }
 .results .status { margin: 0; }
 .downloads { display: flex; gap: 8px; flex-wrap: wrap; }
+.engine-files { flex-basis: 100%; }
+.engine-files > div { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 8px; }
 .downloads a, .downloads button { display: inline-block; padding: 7px 12px; font-size: 12px; }
 .sheets { display: flex; flex-direction: column; gap: 14px; }
 .sheets figure { margin: 0; }
@@ -212,6 +214,9 @@ label { display: flex; flex-direction: column; gap: 4px; color: var(--ui-fg); fo
 .row > label.check { flex: 0 0 auto; padding-bottom: 7px; }
 .row > label.colour { flex: 0 0 auto; }
 .checks { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+#layout summary, .engine-files summary { cursor: pointer; font-size: 13px; }
+#layout .fields { display: flex; flex-direction: column; gap: 9px; padding-top: 9px; }
+#exports { display: flex; flex-direction: column; gap: 7px; font-size: 13px; }
 label.check { flex-direction: row; align-items: center; gap: 7px; cursor: pointer; }
 .range > span { display: flex; justify-content: space-between; align-items: baseline; }
 .range b { color: var(--ui-bright); font-weight: 600; }

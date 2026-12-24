@@ -9,6 +9,7 @@ voxelsplat-cli export sprites/fox_Walk.json --to aseprite,godot     # beside the
 ```
 
 In a [game profile](profile.md) `"exports": ["aseprite", "godot"]` makes `build` write them for every sheet.
+The [web page](https://allthemalware.github.io/voxelsplat/) writes the same files: tick the engines under **Files for**.
 
 | Name | Files | For |
 |---|---|---|

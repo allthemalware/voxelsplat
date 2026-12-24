@@ -189,14 +189,16 @@ export class Project {
   }
 
   /**
-   * Packs rendered cells into sheets, `columns` per row, and encodes them as PNG at
-   * `scale`. Returns one `{pass, sheet, png}` per image kind.
+   * Packs rendered cells into sheets at `scale`, with a `layout` (`SheetOptions`), and
+   * encodes them as PNG. `lines` gives the frames of each line; without it, `columns`
+   * frames make a line. Returns one `{pass, sheet, png}` per image kind.
    */
-  async pack(pool, cells, { columns, scale = 1 }) {
+  async pack(pool, cells, { columns, lines, layout = {}, scale = 1 }) {
     const kinds = cells[0].images.length;
+    const perLine = lines ?? Array.from({ length: Math.ceil(cells.length / columns) }, (_, i) => Math.min(columns, cells.length - i * columns));
     return Promise.all(Array.from({ length: kinds }, (_, k) => {
       const frames = cells.map((c) => ({ origin: c.origin, width: c.width, height: c.height, rgba: c.images[k] }));
-      return pool.call(pool.least(), "pack", { frames, columns, scale })
+      return pool.call(pool.least(), "pack", { frames, lines: perLine, layout, scale })
         .then(({ sheet, png }) => ({ pass: PASS_NAMES[k], sheet, png }));
     }));
   }

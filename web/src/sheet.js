@@ -18,27 +18,32 @@ export function baseName(model, clip) {
  * the camera of each row, `names` the name of each row's angle, if any, and `times`
  * the frame times in seconds.
  */
-export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, views, names, grid, size, passes, version }) {
+export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, views, names, grid, size, passes, normalSpace, version }) {
   const frameCount = times.length;
-  const s = scale;
-  const offsets = sheet.frames.map((f, i) => {
-    const column = i % sheet.columns;
-    const row = Math.floor(i / sheet.columns);
-    return { x: (f.x - column * sheet.cellWidth) * s, y: (f.y - row * sheet.cellHeight) * s };
-  });
+  const roundedTimes = times.map((t) => Math.round(t * 1e6) / 1e6);
+  // The packed sheet is at its final scale, so every number is written as it is.
+  const offsets = sheet.frames.map((f, i) => ({ x: f.x - sheet.cells[i].x, y: f.y - sheet.cells[i].y }));
   const files = { color: `${base}.png` };
   for (const pass of passes) files[pass] = `${base}${PASS_SUFFIX[pass]}.png`;
   return {
+    format: 2,
     generator: `voxelsplat-web ${version}`,
     model,
     animation: clip ?? null,
+    files,
+    ...(passes.includes("normal") ? { normal_space: normalSpace ?? "world" } : {}),
+    image_size: [sheet.width, sheet.height],
+    frame_size: [sheet.cellWidth, sheet.cellHeight],
+    origin: [sheet.origin[0], sheet.origin[1]],
+    columns: sheet.columns,
+    margin: sheet.margin,
+    spacing: sheet.spacing,
+    clips: [{ name: clip ?? "still", first: 0, frame_count: frameCount, fps, loop, times: roundedTimes }],
+    frames: sheet.cells.map((c) => ({ x: c.x, y: c.y })),
     frame_count: frameCount,
-    frame_size: [sheet.cellWidth * s, sheet.cellHeight * s],
-    origin: [sheet.origin[0] * s, sheet.origin[1] * s],
     fps,
     loop,
-    times: times.map((t) => Math.round(t * 1e6) / 1e6),
-    columns: sheet.columns,
+    times: roundedTimes,
     rows: views.map((view, row) => ({
       row,
       ...(names?.[row] ? { name: names[row] } : {}),
@@ -46,12 +51,10 @@ export function sidecar({ base, model, clip, sheet, scale, fps, times, loop, vie
       rotation_steps: view.camera.rotation_steps,
       ...(view.camera.turn ? { turn: view.camera.turn } : {}),
     })),
-    image_size: [sheet.width * s, sheet.height * s],
     scale,
     size_tiles: size.map((v) => Math.round(v * 1000) / 1000),
     grid,
     frame_offsets: offsets,
-    files,
   };
 }
 
@@ -61,9 +64,17 @@ export const sidecarText = (data) => `${JSON.stringify(data, null, 2)}\n`;
 export const scenePath = (row, frame) => `scenes/view${row}/frame${String(frame).padStart(3, "0")}.json`;
 
 /** A note for the scene-file archive saying how to render it again with the CLI. */
-export function cliNote({ base, rows, columns, scale, passes }) {
+export function cliNote({ base, rows, columns, scale, passes, layout = {} }) {
+  const flags = [];
+  if (layout.max_size) flags.push(`--max-size ${layout.max_size}`);
+  if (layout.cell) flags.push(`--cell ${layout.cell[0]}x${layout.cell[1]}`);
+  if (layout.anchor) flags.push(`--anchor ${layout.anchor[0]},${layout.anchor[1]}`);
+  if (layout.spacing) flags.push(`--spacing ${layout.spacing}`);
+  if (layout.extrude) flags.push(`--extrude ${layout.extrude}`);
+  if (layout.power_of_two) flags.push("--power-of-two");
+  const extra = flags.length ? ` ${flags.join(" ")}` : "";
   const command = (row, out) => `voxelsplat-cli sheet scenes/view${row}/*.json -o ${out}.png --columns ${columns}` +
-    ` --scale ${scale}${passes ? ` --passes ${out}` : ""}`;
+    ` --scale ${scale}${extra}${passes ? ` --passes ${out}` : ""}`;
   const lines = [
     `These are the frame scenes of ${base}.png in voxelsplat's scene format,`,
     "one file per frame, with a folder for each view (sheet row). The command-line",

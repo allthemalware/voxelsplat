@@ -123,7 +123,9 @@ export function toProfile(s, { name = "", file, clip = "" }) {
   const profile = { profile: 1 };
   if (name) profile.name = name;
   if (s.lockColours?.length) profile.palette = s.lockColours.map(toHex);
+  if (Object.keys(s.layout ?? {}).length) settings.sheet = { ...s.layout };
   if (Object.keys(settings).length) profile.settings = settings;
+  if (s.exports?.length) profile.exports = [...s.exports];
   profile.models = [entry];
   return { profile, left };
 }
@@ -177,6 +179,19 @@ function tiltViewOf(camera, flag) {
   if (camera.ground != null && !near(camera.ground, view.ground)) flag("render.camera.ground");
   if (camera.height != null && !near(camera.height, effective(view.ground, view.height))) flag("render.camera.height");
   return best;
+}
+
+/** The sheet layout the page has controls for; the page renders one clip at a time. */
+function layoutOf(sheet, flag) {
+  const layout = {};
+  for (const [key, value] of Object.entries(sheet ?? {})) {
+    if (key === "together") {
+      if (value) flag("sheet.together");
+    } else if (value !== null && value !== undefined && value !== 0 && value !== false) {
+      layout[key] = value;
+    }
+  }
+  return layout;
 }
 
 /** The page's looks, surfaces and outlines by role, from a model's `render` settings. */
@@ -322,6 +337,7 @@ export function fromSettings(s) {
     passes: passes.size > 0,
     normalSpace: render.normal_space === "screen" ? "screen" : "world",
     scale: s.scale ?? 1,
+    layout: layoutOf(s.sheet, flag),
   };
   return { page, missing };
 }
@@ -332,7 +348,10 @@ export function fromSettings(s) {
 const MODEL_KEYS = ["clips", "facing", "fit_by", "roles", "seed", "size", "topology"];
 const MODEL_RENDER = ["palette", "role_looks", "looks", "surfaces", "role_outlines"];
 /** Settings that are left out of resolved settings at a default other than null. */
-const UNSET = { directions: 0, "render.sort": "part", "render.normal_space": "world" };
+const UNSET = {
+  directions: 0, "render.sort": "part", "render.normal_space": "world",
+  "sheet.spacing": 0, "sheet.extrude": 0, "sheet.power_of_two": false,
+};
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const ofModel = (path) => MODEL_KEYS.includes(path[0]) || (path[0] === "render" && MODEL_RENDER.includes(path[1]));
@@ -350,7 +369,7 @@ function changes(before, after, path = []) {
     let [a, b] = [before[key], after[key]];
     if (same(a, b) || at.join(".") === "render.palette_lock") return [];
     // Empty tables are left out of resolved settings.
-    if (at.length === 2 && ofModel(at)) [a, b] = [a ?? {}, b ?? {}];
+    if ((at.length === 2 && ofModel(at)) || at.join(".") === "sheet") [a, b] = [a ?? {}, b ?? {}];
     if (isObject(a) && isObject(b)) return changes(a, b, at);
     if (b === undefined && !(at.length > 2 && ofModel(at))) b = UNSET[at.join(".")] ?? null;
     return [[at, b]];
@@ -381,8 +400,10 @@ function remove(layer, path) {
  * page can't show, other models and other variants are kept. `model` is the index of
  * the model's entry; without one, `entry` (from `toProfile`) is added.
  */
-export function updateProfile(profile, { model = -1, variant = "", entry, name, before, after }) {
+export function updateProfile(profile, { model = -1, variant = "", entry, name, before, after, exports }) {
   const out = structuredClone(profile);
+  if (exports?.length) out.exports = [...exports];
+  else if (exports) delete out.exports;
   out.models ??= [];
   if (model < 0) {
     const stem = (m) => m.name ?? m.file.replace(/^.*[\\/]/, "").replace(/\.[^.]*$/, "");

@@ -247,6 +247,32 @@
           <option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option>
         </select></label>
       </div>
+      <details id="layout">
+        <summary>Sheet layout</summary>
+        <div class="fields">
+          <p class="hint">Empty fields are worked out for you. Sizes are pixels before Scale, except the largest side.</p>
+          <div class="row">
+            <label title="Largest width and height of the image; rows that are too long go on in the next line">Largest side <input type="number" id="max-size" min="1" max="32768" step="1" placeholder="none"></label>
+            <label title="Empty pixels between cells">Spacing <input type="number" id="spacing" min="0" max="256" step="1" placeholder="0"></label>
+            <label title="Repeats the outermost pixels of each cell around it, against seams between tiles">Extrude <input type="number" id="extrude" min="0" max="64" step="1" placeholder="0"></label>
+          </div>
+          <div class="row">
+            <label title="Needs a height too">Cell width <input type="number" id="cell-w" min="1" max="32768" step="1" placeholder="auto"></label>
+            <label title="Needs a width too">Cell height <input type="number" id="cell-h" min="1" max="32768" step="1" placeholder="auto"></label>
+          </div>
+          <div class="row">
+            <label title="Where the character stands in the cell; needs a cell size and Anchor y">Anchor x <input type="number" id="anchor-x" step="1" placeholder="auto"></label>
+            <label title="Where the character stands in the cell; needs a cell size and Anchor x">Anchor y <input type="number" id="anchor-y" step="1" placeholder="auto"></label>
+          </div>
+          <div class="checks">
+            <label class="check"><input type="checkbox" id="power-of-two"> Sides are powers of two</label>
+          </div>
+        </div>
+      </details>
+      <div id="exports" role="group" aria-labelledby="exports-title">
+        <span id="exports-title">Files for</span>
+        <div class="checks" id="exports-list"></div>
+      </div>
       <p class="hint" id="sheet-estimate"></p>
     </fieldset>
 

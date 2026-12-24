@@ -162,14 +162,16 @@ export class Engine {
    * Packs frames (`{origin, width, height, rgba}`) into a sheet, row by row, aligning
    * every frame on its scene origin as the CLI does.
    */
-  packSheet(frames, columns) {
-    let total = 8;
+  packSheet(frames, { lines, layout = {}, scale = 1 }) {
+    const head = encoder.encode(JSON.stringify({ lines, layout, scale }));
+    let total = 8 + head.length;
     for (const frame of frames) total += 16 + frame.rgba.length;
     const input = new Uint8Array(total);
     const view = new DataView(input.buffer);
-    view.setUint32(0, columns, true);
-    view.setUint32(4, frames.length, true);
-    let at = 8;
+    view.setUint32(0, head.length, true);
+    input.set(head, 4);
+    view.setUint32(4 + head.length, frames.length, true);
+    let at = 8 + head.length;
     for (const frame of frames) {
       view.setInt32(at, frame.origin[0], true);
       view.setInt32(at + 4, frame.origin[1], true);
@@ -182,11 +184,13 @@ export class Engine {
       const body = this.#with(input, (ptr, len) => this.#take(this.exports.vs_pack_sheet(ptr, len)));
       const out = new DataView(body.buffer);
       const u32 = (offset) => out.getUint32(offset, true);
-      const count = u32(28);
+      const count = u32(36);
       const placed = [];
+      const cells = [];
       for (let i = 0; i < count; i++) {
-        const o = 32 + i * 16;
+        const o = 40 + i * 24;
         placed.push({ x: u32(o), y: u32(o + 4), width: u32(o + 8), height: u32(o + 12) });
+        cells.push({ x: u32(o + 16), y: u32(o + 20) });
       }
       return {
         width: u32(0),
@@ -195,9 +199,47 @@ export class Engine {
         cellHeight: u32(12),
         columns: u32(16),
         origin: [out.getInt32(20, true), out.getInt32(24, true)],
+        margin: u32(28),
+        spacing: u32(32),
         frames: placed,
-        rgba: body.subarray(32 + count * 16),
+        cells,
+        rgba: body.subarray(40 + count * 24),
       };
+    });
+  }
+
+  /** The engine file formats as `[{id, label}]`. */
+  formats() {
+    return this.#json(() => this.#take(this.exports.vs_formats()));
+  }
+
+  /**
+   * Files for engines from a sheet's sidecar (`sidecar`, an object), its `name` and the
+   * colour `image` (`{width, height, rgba}`): `[{name, bytes}]` for the format ids.
+   */
+  exportSheet({ sidecar, name, formats, image }) {
+    const head = encoder.encode(JSON.stringify({ sidecar, name, formats }));
+    const input = new Uint8Array(12 + head.length + image.rgba.length);
+    const view = new DataView(input.buffer);
+    view.setUint32(0, head.length, true);
+    input.set(head, 4);
+    view.setUint32(4 + head.length, image.width, true);
+    view.setUint32(8 + head.length, image.height, true);
+    input.set(image.rgba, 12 + head.length);
+    return this.#guard(() => {
+      const body = this.#with(input, (ptr, len) => this.#take(this.exports.vs_export(ptr, len)));
+      const out = new DataView(body.buffer, body.byteOffset, body.byteLength);
+      const files = [];
+      let at = 4;
+      for (let i = 0, n = out.getUint32(0, true); i < n; i++) {
+        const nameLength = out.getUint32(at, true);
+        const fileName = decoder.decode(body.subarray(at + 4, at + 4 + nameLength));
+        at += 4 + nameLength;
+        const length = out.getUint32(at, true);
+        files.push({ name: fileName, bytes: body.slice(at + 4, at + 4 + length) });
+        at += 4 + length;
+      }
+      return files;
     });
   }
 

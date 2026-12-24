@@ -28,16 +28,26 @@
 //!   `u32` height, `u32` image count (1, 5 for colour, normal, depth, part ID and
 //!   emission, or 6 with specular added), then that many tightly packed
 //!   straight-alpha RGBA images.
-//! - sheet input (`vs_pack_sheet`): `u32` columns, `u32` frame count, then per frame
-//!   `i32` origin x, `i32` origin y, `u32` width, `u32` height and its RGBA pixels.
+//! - sheet input (`vs_pack_sheet`): `u32` byte length and that many bytes of JSON
+//!   `{"lines": [frames per line], "layout": SheetOptions, "scale": n}` (`layout` and
+//!   `scale` optional), then `u32` frame count, then per frame `i32` origin x, `i32`
+//!   origin y, `u32` width, `u32` height and its RGBA pixels.
 //! - sheet result: `u32` width, `u32` height, `u32` cell width, `u32` cell height,
-//!   `u32` columns, `i32` origin x, `i32` origin y in a cell, `u32` frame count, per
-//!   frame `u32` x, y, width and height in the sheet, then the sheet's RGBA pixels.
+//!   `u32` columns, `i32` origin x, `i32` origin y in a cell, `u32` margin, `u32`
+//!   spacing, `u32` frame count, per frame `u32` x, y, width and height of its image
+//!   and `u32` x and y of its cell, then the sheet's RGBA pixels. All of it is in
+//!   written pixels.
+//! - formats (`vs_formats`): the engine file formats as JSON, `[{"id","label"}]`.
+//! - export input (`vs_export`): `u32` byte length and that many bytes of JSON
+//!   `{"sidecar": the sheet's JSON, "name": its name without `.json`, "formats": [ids]}`,
+//!   then `u32` width, `u32` height and the RGBA pixels of the colour sheet.
+//! - export result: `u32` file count, then per file `u32` name length, the name, `u32`
+//!   length and the bytes. Images are PNGs.
 //! - PNG input (`vs_png`): `u32` width, `u32` height, `u32` scale (1 to 64), RGBA.
 //! - palette file (`vs_palette`): the file's bytes; the result is the colours as JSON,
 //!   `[[r,g,b],...]`.
 //! - profile (`vs_profile`): the file's text; the result is its name, variants, models
-//!   and palette files as JSON.
+//!   and palette files as JSON, and its `exports` when it names any.
 //! - profile settings (`vs_profile_settings`): JSON with the profile's text, optionally
 //!   a model and a variant, and the colours of each palette file by path; the result is
 //!   the settings as JSON.
@@ -48,10 +58,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use voxelsplat_contract::{
-    FORMAT_VERSION, Grid, Part, RenderSettings, Scene, TopologyMode, TriMesh,
+    FORMAT_VERSION, Grid, Part, RenderSettings, Scene, SheetOptions, TopologyMode, TriMesh,
 };
 use voxelsplat_core::{
-    batch::pack_sheet,
+    batch::pack_lines,
     png_io,
     render::{
         DepthRange, Frame, Image, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, check_size, depth_range,
@@ -60,6 +70,7 @@ use voxelsplat_core::{
     scene::{VoxelScene, build_voxel_scene_using},
     voxelize::{Voxelization, voxelize},
 };
+use voxelsplat_export::{Content, Format, Sheet, export};
 use voxelsplat_model::{MatchOptions, Profile, match_art};
 
 /// Most cells one part may span. Lower than the native default because every web
@@ -464,10 +475,93 @@ impl Engine {
     }
 }
 
-/// Packs frames into a sheet with `batch::pack_sheet` (layouts in the crate docs).
+/// The JSON head of a sheet upload.
+#[derive(Deserialize)]
+struct PackRequest {
+    lines: Vec<usize>,
+    #[serde(default)]
+    layout: SheetOptions,
+    #[serde(default = "one")]
+    scale: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// Reads a `u32` length and the JSON of that length that follows.
+fn json_head<T: for<'de> Deserialize<'de>>(input: &mut Reader, what: &str) -> Result<T, String> {
+    let len = input.u32()? as usize;
+    serde_json::from_slice(input.take(len)?).map_err(|e| format!("{what}: {e}"))
+}
+
+/// The engine file formats as JSON `[{"id","label"}]`.
+pub fn formats() -> Result<Vec<u8>, String> {
+    let list: Vec<serde_json::Value> = Format::ALL
+        .into_iter()
+        .map(|f| serde_json::json!({"id": f.id(), "label": f.label()}))
+        .collect();
+    json_buffer(&serde_json::Value::Array(list))
+}
+
+/// The head of an export request.
+#[derive(Deserialize)]
+struct ExportRequest {
+    sidecar: serde_json::Value,
+    name: String,
+    formats: Vec<String>,
+}
+
+/// Writes the files of the asked formats for a sheet and its colour image.
+pub fn export_files(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut input = Reader::new(bytes);
+    let request: ExportRequest = json_head(&mut input, "export request")?;
+    let (width, height) = (input.u32()?, input.u32()?);
+    let image = input.image(width, height)?;
+    input.finish()?;
+    let sheet =
+        Sheet::from_json(&request.sidecar.to_string(), &request.name).map_err(|e| e.to_string())?;
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for id in &request.formats {
+        let format = Format::from_id(id).ok_or_else(|| format!("unknown format {id:?}"))?;
+        for file in export(&sheet, format).map_err(|e| e.to_string())? {
+            let data = match file.content {
+                Content::Text(text) => text.into_bytes(),
+                Content::Image(plan) => {
+                    let (w, h, rgba) = plan
+                        .draw(&sheet, image.width, image.height, &image.rgba)
+                        .map_err(|e| format!("{}: {e}", file.name))?;
+                    let drawn = Image {
+                        width: w,
+                        height: h,
+                        rgba,
+                    };
+                    png_io::encode(&drawn).map_err(|e| format!("{}: {e}", file.name))?
+                }
+            };
+            files.push((file.name, data));
+        }
+    }
+    let size: usize = files.iter().map(|(n, d)| 8 + n.len() + d.len()).sum();
+    let mut out = Writer::new(4 + size);
+    out.u32(files.len() as u32);
+    for (name, data) in &files {
+        out.u32(name.len() as u32);
+        out.raw(name.as_bytes());
+        out.u32(data.len() as u32);
+        out.raw(data);
+    }
+    out.finish()
+}
+
+/// Packs frames into a sheet with `batch::pack_lines` (layouts in the crate docs).
 pub fn pack(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut input = Reader::new(bytes);
-    let columns = input.u32()?;
+    let request: PackRequest = json_head(&mut input, "sheet request")?;
+    request.layout.validate()?;
+    if !(1..=64).contains(&request.scale) {
+        return Err("scale must be in 1..=64".to_owned());
+    }
     let count = input.count(16)?;
     let mut frames = Vec::with_capacity(count);
     for _ in 0..count {
@@ -479,8 +573,9 @@ pub fn pack(bytes: &[u8]) -> Result<Vec<u8>, String> {
         });
     }
     input.finish()?;
-    let sheet = pack_sheet(&frames, columns).map_err(|e| e.to_string())?;
-    let mut out = Writer::new(32 + 16 * count + sheet.image.rgba.len());
+    let sheet = pack_lines(&frames, &request.lines, &request.layout, request.scale)
+        .map_err(|e| e.to_string())?;
+    let mut out = Writer::new(40 + 24 * count + sheet.image.rgba.len());
     out.u32(sheet.image.width);
     out.u32(sheet.image.height);
     out.u32(sheet.cell_width);
@@ -488,12 +583,16 @@ pub fn pack(bytes: &[u8]) -> Result<Vec<u8>, String> {
     out.u32(sheet.columns);
     out.i32(sheet.origin[0]);
     out.i32(sheet.origin[1]);
+    out.u32(sheet.margin);
+    out.u32(sheet.spacing);
     out.u32(sheet.frames.len() as u32);
-    for frame in &sheet.frames {
+    for (frame, cell) in sheet.frames.iter().zip(&sheet.cells) {
         out.u32(frame.x);
         out.u32(frame.y);
         out.u32(frame.width);
         out.u32(frame.height);
+        out.u32(cell[0]);
+        out.u32(cell[1]);
     }
     out.raw(&sheet.image.rgba);
     out.finish()
@@ -540,12 +639,16 @@ pub fn profile_info(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .into_iter()
         .map(|m| serde_json::json!({"name": m.name, "file": m.file}))
         .collect();
-    json_buffer(&serde_json::json!({
+    let mut info = serde_json::json!({
         "name": profile.name(),
         "variants": profile.variants(),
         "models": models,
         "palettes": profile.palette_files(),
-    }))
+    });
+    if !profile.exports().is_empty() {
+        info["exports"] = serde_json::json!(profile.exports());
+    }
+    json_buffer(&info)
 }
 
 /// The request of `profile_settings`: the profile's text, which model and variant, and
@@ -629,7 +732,8 @@ mod exports {
     use voxelsplat_core::render::DepthRange;
 
     use super::{
-        Engine, info, match_screenshot, pack, palette, png, profile_info, profile_settings,
+        Engine, export_files, formats, info, match_screenshot, pack, palette, png, profile_info,
+        profile_settings,
     };
 
     thread_local! {
@@ -770,6 +874,16 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn vs_pack_sheet(ptr: *const u8, len: usize) -> *mut u8 {
         buffer(pack(input(ptr, len)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_formats() -> *mut u8 {
+        buffer(formats())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_export(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(export_files(input(ptr, len)))
     }
 
     #[unsafe(no_mangle)]
@@ -1046,9 +1160,10 @@ mod tests {
         assert!(far < near);
     }
 
-    fn frame_bytes(frames: &[(i32, i32, u32, u32, u8)], columns: u32) -> Vec<u8> {
+    fn frame_bytes(frames: &[(i32, i32, u32, u32, u8)], head: &str) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(&columns.to_le_bytes());
+        out.extend_from_slice(&(head.len() as u32).to_le_bytes());
+        out.extend_from_slice(head.as_bytes());
         out.extend_from_slice(&(frames.len() as u32).to_le_bytes());
         for &(ox, oy, w, h, fill) in frames {
             for v in [
@@ -1066,22 +1181,36 @@ mod tests {
 
     #[test]
     fn sheets_pack_like_the_cli() {
-        let input = frame_bytes(&[(0, 3, 2, 3, 7), (2, 2, 4, 2, 9)], 2);
+        let frames = [(0, 3, 2, 3, 7), (2, 2, 4, 2, 9)];
+        let input = frame_bytes(&frames, r#"{"lines":[2]}"#);
         let out = pack(&input).unwrap();
         let mut r = Reader::new(&out);
         assert_eq!(r.u32().unwrap() as usize, out.len());
         let head: Vec<u32> = (0..5).map(|_| r.u32().unwrap()).collect();
         assert_eq!(head, vec![8, 3, 4, 3, 2]);
         assert_eq!([r.i32().unwrap(), r.i32().unwrap()], [2, 3]);
+        assert_eq!([r.u32().unwrap(), r.u32().unwrap()], [0, 0]);
         assert_eq!(r.u32().unwrap(), 2);
-        let placed: Vec<u32> = (0..8).map(|_| r.u32().unwrap()).collect();
-        assert_eq!(placed, vec![2, 0, 2, 3, 4, 1, 4, 2]);
+        let placed: Vec<u32> = (0..12).map(|_| r.u32().unwrap()).collect();
+        assert_eq!(placed, vec![2, 0, 2, 3, 0, 0, 4, 1, 4, 2, 4, 0]);
         let sheet = r.image(8, 3).unwrap();
         r.finish().unwrap();
         assert_eq!(sheet.pixel(2, 0), [7; 4]);
         assert_eq!(sheet.pixel(4, 1), [9; 4]);
         assert_eq!(sheet.pixel(0, 0), [0; 4]);
         assert!(pack(&input[..input.len() - 1]).is_err());
+        let wrong = frame_bytes(&frames, r#"{"lines":[3]}"#);
+        assert!(pack(&wrong).unwrap_err().contains("frames"));
+        let bad = frame_bytes(&frames, r#"{"lines":[2],"layout":{"anchor":[1,1]}}"#);
+        assert!(pack(&bad).unwrap_err().contains("cell"));
+    }
+
+    #[test]
+    fn formats_and_files_come_back() {
+        let out = formats().unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&out[4..]).unwrap();
+        assert_eq!(list[2]["id"], "godot");
+        assert!(export_files(&[1, 0, 0, 0, b'x']).is_err());
     }
 
     #[test]

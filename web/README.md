@@ -40,6 +40,12 @@ pixels as the Blender extension and the command-line tool.
    tile while it matches them, one splat per voxel; a note shows how many pixels a
    voxel covers and offers to match them again. The preview shows the current frame
    as you change settings, with the sheet's expected size.
+   **Sheet layout** sets the largest side, a fixed cell with an anchor, spacing, extrude
+   and powers of two; empty fields stay automatic. **Files for** ticks the engines
+   (Aseprite, TexturePacker, Godot, GameMaker, RPG Maker, Tiled) to write files for;
+   they are under **Files for engines** beside the downloads and in the ZIP. A format
+   that can't be written gives a message and the others are still written.
+   [docs/export.md](../docs/export.md) says how to use them.
    **Sort by depth** draws what is nearer over what is behind it, so floors do not cover
    props. **Limit colours** loads a palette file (`.hex`, `.gpl`, `.pal` or a PNG) and
    draws every sprite in only those colours, optionally dithered; a file that cannot be

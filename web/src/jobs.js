@@ -91,10 +91,10 @@ export function createJobs() {
       return null;
     },
 
-    /** Packs frames into a sheet and encodes it as PNG at a whole-number scale. */
-    pack({ frames, columns, scale }) {
-      const sheet = engine.packSheet(frames, columns);
-      const png = engine.png(sheet.width, sheet.height, sheet.rgba, scale);
+    /** Packs frames into a sheet at its final scale and encodes it as PNG. */
+    pack({ frames, lines, layout, scale }) {
+      const sheet = engine.packSheet(frames, { lines, layout, scale });
+      const png = engine.png(sheet.width, sheet.height, sheet.rgba);
       return { sheet, png };
     },
   };

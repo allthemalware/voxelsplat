@@ -140,7 +140,41 @@ function readSettings() {
     passes: on("passes"),
     normalSpace: $("normal-space").value,
     scale: int("scale", 1, 64, 1),
+    layout: readLayout(),
+    exports: [...document.querySelectorAll("#exports input:checked")].map((box) => box.value),
   };
+}
+
+/** The sheet layout fields that are set, by the names of the renderer's options. */
+function readLayout() {
+  const field = (id) => ($(id).value.trim() === "" ? null : Number($(id).value));
+  const layout = {};
+  if (field("max-size") > 0) layout.max_size = Math.round(field("max-size"));
+  const [w, h] = [field("cell-w"), field("cell-h")];
+  const cell = w > 0 && h > 0;
+  if (cell) layout.cell = [Math.round(w), Math.round(h)];
+  const [x, y] = [field("anchor-x"), field("anchor-y")];
+  if (cell && x !== null && y !== null && Number.isFinite(x + y)) layout.anchor = [Math.round(x), Math.round(y)];
+  if (field("spacing") > 0) layout.spacing = Math.round(field("spacing"));
+  if (field("extrude") > 0) layout.extrude = Math.round(field("extrude"));
+  if (on("power-of-two")) layout.power_of_two = true;
+  return layout;
+}
+
+/** One tick for each file format the renderer writes, keeping those already ticked. */
+function buildExports() {
+  const kept = new Set([...document.querySelectorAll("#exports input:checked")].map((box) => box.value));
+  const boxes = app.engine.formats().map(({ id, label }) => {
+    const text = document.createElement("label");
+    text.className = "check";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = id;
+    input.checked = kept.has(id);
+    text.append(input, ` ${label}`);
+    return text;
+  });
+  $("exports-list").replaceChildren(...boxes);
 }
 
 /**
@@ -264,16 +298,27 @@ function showSheetEstimate(s, cells, frames) {
   const rows = s.angles.length;
   const span = (axis, size) => Math.max(...cells.map((c) => c.origin[axis])) +
     Math.max(...cells.map((c) => size(c) - c.origin[axis]));
-  const [w, h] = [span(0, (c) => c.width) * frames, span(1, (c) => c.height) * rows];
-  const [sw, sh] = [w * s.scale, h * s.scale];
+  const { max_size: largest, cell, spacing = 0, extrude = 0, power_of_two: pow2 } = s.layout;
+  const limit = largest && pow2 ? 2 ** Math.floor(Math.log2(largest)) : largest;
+  const [cw, ch] = (cell ?? [span(0, (c) => c.width), span(1, (c) => c.height)]).map((n) => n * s.scale);
+  const margin = extrude * s.scale;
+  const gap = (spacing + 2 * extrude) * s.scale;
+  const fit = limit ? Math.max(1, Math.floor((limit - 2 * margin + gap) / (cw + gap))) : frames;
+  const across = Math.min(frames, fit);
+  const down = rows * Math.ceil(frames / fit);
+  const round = (n) => (pow2 ? 2 ** Math.ceil(Math.log2(Math.max(1, n))) : n);
+  const sw = round(2 * margin + across * cw + (across - 1) * gap);
+  const sh = round(2 * margin + down * ch + (down - 1) * gap);
   const { max_image_side: side, max_image_pixels: pixels } = app.pool.info;
   const over = Boolean(side) && (Math.max(sw, sh) > side || sw * sh > pixels);
-  $("sheet-estimate").textContent = `The sheet will be about ${w} × ${h} px` +
-    (s.scale > 1 ? `, ${sw} × ${sh} px at scale ${s.scale}` : "") +
+  const tooLarge = !over && Boolean(largest) && Math.max(sw, sh) > largest;
+  $("sheet-estimate").textContent = `The sheet will be about ${sw} × ${sh} px` +
+    (s.scale > 1 ? ` at scale ${s.scale}` : "") +
     ` (${plural(frames, "frame")} × ${plural(rows, "row")}).` +
     (over ? ` That is over the limit of ${side} px a side or ${millions(pixels)} pixels: ` +
-      "lower Tile px, Splat px, Padding or Scale, the fps, or the number of angles." : "");
-  $("sheet-estimate").classList.toggle("warning", over);
+      "lower Tile px, Splat px, Padding or Scale, the fps, or the number of angles." : "") +
+    (tooLarge ? ` That is over your largest side of ${largest} px.` : "");
+  $("sheet-estimate").classList.toggle("warning", over || tooLarge);
 }
 
 /** Keeps Tile px matched to the voxels when it was: one splat per voxel. */
@@ -322,13 +367,14 @@ function paint() {
   const shown = app.shown;
   if (!shown) return;
   const zoom = Number($("zoom").value);
-  const { source, sx, sy, width, height } = shown;
-  canvas.width = Math.max(1, width * zoom);
-  canvas.height = Math.max(1, height * zoom);
+  const { source, sx, sy, width, height, scale = 1 } = shown;
+  // A cell of a scaled sheet shows as large as one at scale 1.
+  canvas.width = Math.max(1, Math.round((width / scale) * zoom));
+  canvas.height = Math.max(1, Math.round((height / scale) * zoom));
   const context = canvas.getContext("2d");
   context.imageSmoothingEnabled = false;
   context.clearRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(source, sx, sy, width, height, 0, 0, width * zoom, height * zoom);
+  context.drawImage(source, sx, sy, width, height, 0, 0, canvas.width, canvas.height);
   $("preview-empty").hidden = true;
 }
 
@@ -341,12 +387,14 @@ function showSheetFrame() {
   const { colour, canvas, times } = app.sheet;
   const frame = Math.min(int("frame", 0, times.length - 1, 0), times.length - 1);
   const row = Math.min(int("row", 0, ANGLES.length - 1, 0), app.sheet.views.length - 1);
+  const cell = colour.sheet.cells[row * times.length + frame];
   app.shown = {
     source: canvas,
-    sx: frame * colour.sheet.cellWidth,
-    sy: row * colour.sheet.cellHeight,
+    sx: cell.x,
+    sy: cell.y,
     width: colour.sheet.cellWidth,
     height: colour.sheet.cellHeight,
+    scale: app.sheet.s.scale,
   };
   $("frame-out").value = `${frame + 1} / ${times.length}`;
   paint();
@@ -496,7 +544,9 @@ async function renderSheet() {
         clip, times, inPlace: s.inPlace, views, passes: s.passes, signal,
         onProgress: (done, total) => progress(done, total + 1),
       });
-      const sheets = await app.project.pack(app.pool, result.cells, { columns: times.length, scale: s.scale });
+      const sheets = await app.project.pack(app.pool, result.cells, {
+        columns: times.length, lines: views.map(() => times.length), layout: s.layout, scale: s.scale,
+      });
       if (signal.aborted) throw new AbortError();
       const colour = sheets[0];
       const canvas = imageCanvas(colour.sheet.width, colour.sheet.height, colour.sheet.rgba);
@@ -537,6 +587,7 @@ function showResults() {
     clip: clip?.name,
     sheet: colour.sheet,
     scale: s.scale,
+    normalSpace: s.normalSpace,
     fps: Math.round(fps * 1e6) / 1e6,
     times,
     loop: Boolean(clip) && s.loop,
@@ -550,6 +601,16 @@ function showResults() {
   const json = sidecarText(data);
   const files = sheets.map((sheet) => [`${base}${PASS_SUFFIX[sheet.pass]}.png`, sheet.png]);
   files.push([`${base}.json`, json]);
+  const written = [];
+  for (const { id, label } of app.engine.formats().filter((f) => s.exports.includes(f.id))) {
+    try {
+      const image = { width: colour.sheet.width, height: colour.sheet.height, rgba: colour.sheet.rgba };
+      written.push(...app.engine.exportSheet({ sidecar: data, name: base, formats: [id], image }));
+    } catch (error) {
+      message(`${label}: ${error.message}`, "error");
+    }
+  }
+  for (const file of written) files.push([file.name, file.bytes]);
 
   const downloads = $("downloads");
   downloads.replaceChildren(
@@ -566,16 +627,27 @@ function showResults() {
     views.forEach((view, row) => {
       app.sheet.frames.forEach((frame, f) => entries.push([scenePath(row, f), app.project.sceneText(prepared, frame, view)]));
     });
-    entries.push(["README.txt", cliNote({ base, rows: views.length, columns: times.length, scale: s.scale, passes: s.passes })]);
+    entries.push(["README.txt", cliNote({ base, rows: views.length, columns: times.length, scale: s.scale, passes: s.passes, layout: s.layout })]);
     const a = link(`${base}_scenes.zip`, zip(entries), "application/zip", "");
     a.click();
   });
   downloads.append(scenes);
+  if (written.length) {
+    const details = document.createElement("details");
+    details.className = "engine-files";
+    details.open = written.length <= 4;
+    const summary = document.createElement("summary");
+    summary.textContent = `Files for engines (${written.length})`;
+    const list = document.createElement("div");
+    list.append(...written.map((file) => link(file.name, file.bytes, "application/octet-stream", file.name)));
+    details.append(summary, list);
+    downloads.append(details);
+  }
 
-  const w = colour.sheet.cellWidth * s.scale;
-  const h = colour.sheet.cellHeight * s.scale;
+  const w = colour.sheet.cellWidth;
+  const h = colour.sheet.cellHeight;
   $("sheet-info").textContent = `${times.length} frame${times.length === 1 ? "" : "s"} × ${views.length} row${views.length === 1 ? "" : "s"}, ` +
-    `cells ${w} × ${h} px, sheet ${colour.sheet.width * s.scale} × ${colour.sheet.height * s.scale} px. ` +
+    `cells ${w} × ${h} px, sheet ${colour.sheet.width} × ${colour.sheet.height} px. ` +
     `Rendered in ${seconds.toFixed(1)} s on ${app.pool.size} thread${app.pool.size === 1 ? "" : "s"}.`;
   $("sheets").replaceChildren(...sheets.map((sheet) => {
     const figure = document.createElement("figure");
@@ -586,8 +658,8 @@ function showResults() {
     const img = document.createElement("img");
     img.alt = `${caption.textContent} sprite sheet`;
     img.src = downloads.querySelector(`a[download="${base}${PASS_SUFFIX[sheet.pass]}.png"]`).href;
-    img.width = sheet.sheet.width * s.scale;
-    img.height = sheet.sheet.height * s.scale;
+    img.width = sheet.sheet.width;
+    img.height = sheet.sheet.height;
     box.append(img);
     figure.append(caption, box);
     return figure;
@@ -794,6 +866,19 @@ function fillForm(page) {
   check("passes", page.passes);
   set("normal-space", page.normalSpace);
   choose("scale", page.scale);
+  const layout = page.layout ?? {};
+  set("max-size", layout.max_size ?? "");
+  set("cell-w", layout.cell?.[0] ?? "");
+  set("cell-h", layout.cell?.[1] ?? "");
+  set("anchor-x", layout.anchor?.[0] ?? "");
+  set("anchor-y", layout.anchor?.[1] ?? "");
+  set("spacing", layout.spacing ?? "");
+  set("extrude", layout.extrude ?? "");
+  check("power-of-two", Boolean(layout.power_of_two));
+  if (Object.keys(layout).length) $("layout").open = true;
+  if (page.exports) {
+    for (const box of document.querySelectorAll("#exports input")) box.checked = page.exports.includes(box.value);
+  }
 
   // The colours, by role name, once there is a model to give them.
   if (app.project) {
@@ -862,6 +947,7 @@ function applyProfile() {
     palettes: game.palettes,
   });
   const { page, missing } = fromSettings(settings);
+  page.exports = game.info.exports ?? [];
   fillForm(page);
   game.page = page;
   game.form = readSettings();
@@ -874,7 +960,7 @@ function applyProfile() {
 /** The settings of the look, which stay when another model is loaded. */
 const LOOK_KEYS = ["voxels", "separation", "angles", "tiltView", "sort", "lockColours", "lockDither", "tilePx", "splatPx", "paddingPx",
   "outline", "outlineColour", "outlinePx", "lighting", "lightSteps", "speckle", "ascii", "asciiRamp", "asciiCell", "asciiDither",
-  "asciiBackground", "passes", "normalSpace", "scale"];
+  "asciiBackground", "passes", "normalSpace", "scale", "layout", "exports"];
 
 /** Applies the opened profile to a model loaded after it, keeping changes made to the look. */
 function profileForModel() {
@@ -938,7 +1024,7 @@ function saveProfile() {
   if (game) {
     out = updateProfile(JSON.parse(game.text), {
       model: game.info.models.findIndex((m) => m.name === $("profile-model").value),
-      variant, name, entry: profile.models[0], before: game.before, after: savedSettings(),
+      variant, name, entry: profile.models[0], before: game.before, after: savedSettings(), exports: s.exports,
     });
   }
   const file = `${name.replace(/[^\p{L}\p{N} _.-]/gu, "_") || "game"}.json`;
@@ -1183,6 +1269,8 @@ async function start() {
     console.warn("render workers unavailable, rendering on the page", error);
     app.pool = await LocalPool.start({ wasm: WASM_URL, size: 1 });
   }
+  app.engine ??= await Engine.load(WASM_URL);
+  buildExports();
   $("version").textContent = `renderer ${app.pool.info.version} · scene format ${app.pool.info.format_version}`;
   setStatus("idle");
 }
