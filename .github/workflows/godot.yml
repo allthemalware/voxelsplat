@@ -23,6 +23,7 @@ jobs:
             curl -sSfL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${version}/Godot_v${version}_linux.x86_64.zip"
             unzip -qo godot.zip
             GODOT="$PWD/Godot_v${version}_linux.x86_64" crates/voxelsplat-godot/tests/run.sh
+            GODOT="$PWD/Godot_v${version}_linux.x86_64" crates/voxelsplat-godot/tests/sprites.sh
           done
       - run: cargo build --release -p voxelsplat-godot
       - uses: actions/upload-artifact@v7
@@ -96,7 +97,7 @@ jobs:
           addon=pkg/addons/voxelsplat
           bin=$addon/bin
           mkdir -p "$bin"/{linux-x86_64,windows-x86_64,android-arm64,android-x86_64}
-          cp crates/voxelsplat-godot/addon/voxelsplat.gdextension "$addon/"
+          cp -r crates/voxelsplat-godot/addon/. "$addon/"
           cp LICENSE "$addon/"
           # The release libraries serve the debug entries too.
           both() { cp "$1" "$2/$3.$4"; cp "$1" "$2/$3.debug.$4"; }

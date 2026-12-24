@@ -4,18 +4,19 @@
 //! worker thread in `job.rs` only ever holds Rust data. Images are built on the thread that
 //! calls `take_result` (or `render`).
 
+mod bake;
 mod convert;
 mod job;
 
 use std::sync::{Arc, Mutex};
 
-use godot::classes::Image;
 use godot::classes::image::Format;
+use godot::classes::{FileAccess, Image};
 use godot::prelude::*;
 use serde_json::Value;
 use voxelsplat_model::{ClipSheets, Model};
 
-use convert::{Json, image_dims, lookup, relight_sheets, to_json};
+use convert::{Json, animations_of, image_dims, lookup, relight_sheets, to_json};
 use job::{Worker, parse_settings, render_blocking};
 
 struct VoxelSplatExtension;
@@ -121,6 +122,22 @@ fn results_to_array(sheets: &[ClipSheets]) -> Result<Array<VarDictionary>, Strin
         );
         entry.set(&"images".to_variant(), &images.to_variant());
         entry.set(&"sidecar".to_variant(), &json_to_variant(&clip.sidecar));
+        let mut animations = VarArray::new();
+        for a in animations_of(&clip.sidecar, &clip.base)? {
+            let mut one = VarDictionary::new();
+            one.set(
+                &"name".to_variant(),
+                &GString::from(a.name.as_str()).to_variant(),
+            );
+            one.set(
+                &"frames".to_variant(),
+                &PackedInt32Array::from(a.frames.as_slice()).to_variant(),
+            );
+            one.set(&"fps".to_variant(), &a.fps.to_variant());
+            one.set(&"loop".to_variant(), &a.looped.to_variant());
+            animations.push(&one.to_variant());
+        }
+        entry.set(&"animations".to_variant(), &animations.to_variant());
         out.push(&entry);
     }
     Ok(out)
@@ -294,6 +311,75 @@ impl VoxelSplatModel {
             )
             .as_str(),
         )
+    }
+}
+
+fn option_text(options: &VarDictionary, key: &str) -> String {
+    options
+        .get(key)
+        .and_then(|v| v.try_to::<GString>().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn strings(list: &[String]) -> PackedStringArray {
+    list.iter().map(|s| GString::from(s.as_str())).collect()
+}
+
+/// Turns a model and import options into sheets, for the editor's importer. It makes no
+/// files; it reads them through the engine.
+#[derive(GodotClass)]
+#[class(base=RefCounted, init)]
+pub struct VoxelSplatBaker {
+    base: Base<RefCounted>,
+}
+
+#[godot_api]
+impl VoxelSplatBaker {
+    /// Bakes `source` with the options `profile`, `variant`, `settings` and `lighting`.
+    /// Returns `sheets` (as `VoxelSplatModel.render` does), `files` (what was read or looked
+    /// for besides `source`, also on failure), `warnings` and `error` ("" if fine).
+    #[func]
+    fn bake(&self, source: GString, options: VarDictionary) -> VarDictionary {
+        let wanted = bake::Options {
+            profile: option_text(&options, "profile"),
+            variant: option_text(&options, "variant"),
+            settings: option_text(&options, "settings"),
+            lighting: options
+                .get("lighting")
+                .and_then(|v| v.try_to::<bool>().ok())
+                .unwrap_or(false),
+        };
+        let read = |path: &str| {
+            let path = GString::from(path);
+            FileAccess::file_exists(&path).then(|| FileAccess::get_file_as_bytes(&path).to_vec())
+        };
+        let attempt = bake::prepare(&source.to_string(), &wanted, &read);
+        let mut warnings: Vec<String> = Vec::new();
+        let outcome = attempt.result.and_then(|baked| {
+            warnings = baked.warnings.clone();
+            let sheets = render_blocking(&baked.model, &baked.settings, 0)?;
+            results_to_array(&sheets)
+        });
+        let mut out = VarDictionary::new();
+        let (sheets, error) = match outcome {
+            Ok(sheets) => (sheets, String::new()),
+            Err(e) => (Array::new(), e),
+        };
+        out.set(&"sheets".to_variant(), &sheets.to_variant());
+        out.set(&"files".to_variant(), &strings(&attempt.files).to_variant());
+        out.set(&"warnings".to_variant(), &strings(&warnings).to_variant());
+        out.set(
+            &"error".to_variant(),
+            &GString::from(error.as_str()).to_variant(),
+        );
+        out
+    }
+
+    /// Crate version and scene format version, as `VoxelSplatModel.version`.
+    #[func]
+    fn version() -> GString {
+        VoxelSplatModel::version()
     }
 }
 

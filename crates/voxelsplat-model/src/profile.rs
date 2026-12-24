@@ -393,7 +393,7 @@ impl Profile {
             .iter()
             .find(|m| m.name == model)
             .ok_or_else(|| bad(format!("the profile has no model {model:?}")))?;
-        self.resolve(Some(entry), variant, read)
+        self.resolve(Some(entry), variant, None, read)
     }
 
     /// The settings the profile and one variant give on their own, with no model.
@@ -402,13 +402,35 @@ impl Profile {
         variant: Option<&str>,
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<ModelSettings, ModelError> {
-        self.resolve(None, variant, read)
+        self.resolve(None, variant, None, read)
+    }
+
+    /// Like `settings` and `own_settings` (with no `model`), with `last` merged over every
+    /// layer, the palette included. It wins over the profile.
+    pub fn settings_over(
+        &self,
+        model: Option<&str>,
+        variant: Option<&str>,
+        last: &Value,
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<ModelSettings, ModelError> {
+        let entry = match model {
+            None => None,
+            Some(name) => Some(
+                self.models
+                    .iter()
+                    .find(|m| m.name == name)
+                    .ok_or_else(|| bad(format!("the profile has no model {name:?}")))?,
+            ),
+        };
+        self.resolve(entry, variant, Some(last), read)
     }
 
     fn resolve(
         &self,
         entry: Option<&Entry>,
         variant: Option<&str>,
+        last: Option<&Value>,
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<ModelSettings, ModelError> {
         let mut context = match entry {
@@ -451,6 +473,9 @@ impl Profile {
             }
         }
 
+        if let Some(last) = last {
+            merge(&mut merged, last);
+        }
         let settings: ModelSettings =
             serde_json::from_value(merged).map_err(|e| bad(format!("{context}: {e}")))?;
         settings.validate().map_err(|e| match e {
@@ -458,5 +483,34 @@ impl Profile {
             other => bad(format!("{context}: {other}")),
         })?;
         Ok(settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_layer_wins_over_palette_and_profile() {
+        let profile = Profile::from_json(
+            r##"{"profile": 1, "palette": ["#000000", "#ffffff"],
+            "settings": {"seed": 1, "scale": 2},
+            "models": [{"file": "a.glb", "settings": {"seed": 3}}]}"##,
+        )
+        .unwrap();
+        let none = |_: &str| None;
+        let last: Value = serde_json::from_str(r#"{"seed": 5}"#).unwrap();
+        let s = profile
+            .settings_over(Some("a"), None, &last, &none)
+            .unwrap();
+        assert_eq!((s.seed, s.scale), (5, 2));
+        assert_eq!(profile.settings("a", None, &none).unwrap().seed, 3);
+        assert!(
+            profile
+                .settings_over(Some("b"), None, &last, &none)
+                .is_err()
+        );
+        let own = profile.settings_over(None, None, &last, &none).unwrap();
+        assert_eq!(own.seed, 5);
     }
 }

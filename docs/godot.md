@@ -5,12 +5,15 @@ The `voxelsplat-godot` extension loads a glTF 2.0 model from bytes and renders i
 web page and the command line (`docs/model.md` describes the settings). Nothing is written to
 disk: a game can render its models when a level loads.
 
+To bake models into sprites in the editor instead, see [godot-sprites.md](godot-sprites.md).
+
 ## Installing the addon
 
 1. Take `voxelsplat-godot-<version>.zip` from the workflow artifact or the release and unpack
    it into the project, so that `addons/voxelsplat/voxelsplat.gdextension` exists.
-2. Open the project once in the editor (or run `godot --headless --path . --import`). No
-   plugin needs enabling; the classes are available to scripts.
+2. Open the project once in the editor (or run `godot --headless --path . --import`). The
+   classes are available to scripts without enabling anything. Only the importer of
+   [godot-sprites.md](godot-sprites.md) needs the plugin turned on.
 3. Export presets need no extra settings: the libraries listed in the `.gdextension` file are
    copied into the export for the matching platform.
 
@@ -53,6 +56,10 @@ func progress() -> float          # 0..1, clips rendered / clips requested
 func take_result() -> Array[Dictionary]
 func error() -> String
 func cancel() -> void
+
+# VoxelSplatBaker (RefCounted)
+func bake(source: String, options: Dictionary) -> Dictionary   # {sheets, files, warnings, error}
+static func version() -> String
 ```
 
 `settings_json` is the model settings JSON of `docs/model.md`, as text; an empty string means
@@ -62,8 +69,12 @@ parallelism. The pixels do not depend on it.
 Each result entry is
 
 ```gdscript
-{"clip": "swing", "base": "_swing", "images": {"color": Image, "normal": Image, ...}, "sidecar": {...}}
+{"clip": "swing", "base": "_swing", "images": {"color": Image, "normal": Image, ...}, "sidecar": {...},
+ "animations": [{"name": "swing", "frames": PackedInt32Array, "fps": 12.0, "loop": true}]}
 ```
+
+`animations` lists what to play from the sheet, named as in [export.md](export.md#animation-names).
+`frames` are indexes into the sidecar's `frames`.
 
 `images` holds `color` and each requested pass (`normal`, `depth`, `part_id`, `emission`,
 `specular`) as `Image.FORMAT_RGBA8` without mipmaps. A sheet has `columns` frames per row and
@@ -75,6 +86,13 @@ game should key its sheets by its own model names.
 `info()` returns the model description: `clips` (name, duration), `parts` (id, node, skinned,
 morphing, materials, triangles, strike), `materials`, `palette`, `bounds` and `warnings`.
 `warnings()` lists the parts of the file that were skipped, such as an unreadable texture.
+
+`VoxelSplatBaker.bake` is what the sprite importer calls. `source` is a `.glb` or `.gltf` path.
+`options` holds `profile` (a path), `variant`, `settings` (JSON text) and `lighting`, as in
+[godot-sprites.md](godot-sprites.md#import-options); keys that are left out count as empty
+(`lighting` as off). The result has `sheets` (entries as above), `files` (every file it read or
+tried to read besides the model, also after a failure), `warnings` and `error` (empty when it
+worked). Paths may start with `res://`.
 
 ## Loading models at level start
 
@@ -187,3 +205,7 @@ into a throwaway project, imports it twice and runs `tests/check.gd` headless ag
 `fixtures/models/rigid_trap.glb`. It uses `godot` from the path, or `$GODOT`. The Rust unit
 tests (`cargo test -p voxelsplat-godot`) cover settings parsing, the per-clip plan, the worker
 and cancellation without the engine.
+
+`crates/voxelsplat-godot/tests/sprites.sh` imports models as sprites in a throwaway project,
+changes a palette, then exports a game without the addon and runs it, checking the sprites
+against a direct render (`tests/sprites_check.gd`). It also uses `godot` or `$GODOT`.

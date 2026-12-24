@@ -11,6 +11,8 @@ command -v "$godot" >/dev/null || { echo "godot not found (set GODOT)" >&2; exit
 work="$(mktemp -d "${TMPDIR:-/tmp}/voxelsplat-godot.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 export XDG_DATA_HOME="$work/xdg-data" XDG_CONFIG_HOME="$work/xdg-config" XDG_CACHE_HOME="$work/xdg-cache"
+# A crash report would otherwise download more than 1 GB of debug symbols.
+export DEBUGINFOD_URLS=
 
 cargo build --manifest-path "$root/Cargo.toml" -p voxelsplat-godot
 target="${CARGO_TARGET_DIR:-$root/target}"

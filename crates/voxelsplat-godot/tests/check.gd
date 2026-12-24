@@ -1,4 +1,5 @@
 extends SceneTree
+# CONTRACT
 # Headless check of the extension: run with --script after the project has been imported.
 
 var failures: Array[String] = []
@@ -108,6 +109,14 @@ func check_entry(entry: Dictionary) -> void:
 	expect(entry["images"].has("depth"), "has depth")
 	expect(entry["images"].size() == 3, "exactly the requested passes")
 	expect((side["rows"] as Array).size() == 2, "two view rows")
+	var animations: Array = entry.get("animations", [])
+	expect(animations.size() == 2, "one animation per view: " + str(animations))
+	if animations.size() == 2:
+		var count: int = (side["frames"] as Array).size() / 2
+		expect(animations[0]["name"] == "swing_front_right" and animations[1]["name"] == "swing_back_right",
+			"animation names: " + str(animations))
+		expect(Array(animations[1]["frames"]) == range(count, 2 * count), "the second view's frames follow the first's")
+		expect(animations[0]["fps"] == 12 and animations[0]["loop"] == true, "speed and looping")
 	for pass_name in entry["images"]:
 		var image: Image = entry["images"][pass_name]
 		expect(image.get_format() == Image.FORMAT_RGBA8, pass_name + " is RGBA8")

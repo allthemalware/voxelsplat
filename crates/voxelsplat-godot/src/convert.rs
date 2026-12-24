@@ -16,6 +16,31 @@ pub fn image_dims(image: &Rgba) -> Result<(i32, i32), String> {
     Ok((w as i32, h as i32))
 }
 
+/// One animation of a sheet: a view of a clip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationOut {
+    pub name: String,
+    /// Indices into the sidecar's `frames`.
+    pub frames: Vec<i32>,
+    pub fps: f64,
+    pub looped: bool,
+}
+
+/// The animations of a sheet, named as in `docs/export.md`, from its sidecar.
+pub fn animations_of(sidecar: &Value, stem: &str) -> Result<Vec<AnimationOut>, String> {
+    let sheet = voxelsplat_export::Sheet::from_json(&sidecar.to_string(), stem)
+        .map_err(|e| format!("the sidecar: {e}"))?;
+    Ok(voxelsplat_export::animations(&sheet)
+        .into_iter()
+        .map(|a| AnimationOut {
+            name: a.name,
+            frames: a.frames.map(|i| i as i32).collect(),
+            fps: a.fps,
+            looped: a.looped,
+        })
+        .collect())
+}
+
 /// Parses the relight setup JSON and lights the colour sheet from its normal and specular
 /// passes.
 pub fn relight_sheets(
@@ -47,6 +72,28 @@ pub fn lookup<'a>(files: &'a [(String, Vec<u8>)], uri: &str) -> Option<&'a Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animations_follow_the_views() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/models/rigid_trap.glb"
+        ))
+        .unwrap();
+        let model = voxelsplat_model::Model::from_glb(&bytes).unwrap();
+        let settings =
+            crate::job::parse_settings(r#"{"voxels_per_tile": 8, "views": [0, 1]}"#).unwrap();
+        let sheets = crate::job::render_blocking(&model, &settings, 1).unwrap();
+        assert_eq!(sheets.len(), 1);
+        let animations = animations_of(&sheets[0].sidecar, &sheets[0].base).unwrap();
+        let names: Vec<&str> = animations.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["swing_front_right", "swing_back_right"]);
+        let count = animations[0].frames.len() as i32;
+        assert!(count > 0);
+        assert_eq!(animations[1].frames, (count..2 * count).collect::<Vec<_>>());
+        assert_eq!((animations[0].fps, animations[0].looped), (12.0, true));
+        assert!(animations_of(&Value::Null, "x").is_err());
+    }
 
     #[test]
     fn image_dims_checks_buffer_length() {

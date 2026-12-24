@@ -11,7 +11,11 @@ use voxelsplat_model::{ClipSettings, ClipSheets, Model, ModelSettings, render_mo
 
 /// Splits `settings` into one settings value per clip, so progress and cancellation work
 /// between clips. A model without animation gives a single entry that renders its still.
+/// With `sheet.together` all clips share one sheet, so the plan is the settings as they are.
 pub fn clip_plan(model: &Model, settings: &ModelSettings) -> Vec<ModelSettings> {
+    if settings.sheet.together {
+        return vec![settings.clone()];
+    }
     let names: Vec<String> = if settings.clips.is_empty() {
         model.clip_names().iter().map(|n| (*n).to_owned()).collect()
     } else {
@@ -48,7 +52,7 @@ pub fn parse_settings(text: &str) -> Result<ModelSettings, String> {
     ModelSettings::from_json(&value.to_string()).map_err(|e| e.to_string())
 }
 
-fn whole_floats_to_integers(value: &mut serde_json::Value) {
+pub(crate) fn whole_floats_to_integers(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Number(n) => {
             if let Some(f) = n.as_f64().filter(|_| n.is_f64()) {
@@ -244,6 +248,17 @@ mod tests {
         let plan = clip_plan(&model, &parse_settings(&text).unwrap());
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].clips[0].fps, 6);
+    }
+
+    #[test]
+    fn together_keeps_the_settings_whole() {
+        let model = rigid();
+        let settings = parse_settings(r#"{"sheet":{"together":true}}"#).unwrap();
+        assert_eq!(clip_plan(&model, &settings), vec![settings]);
+        let named =
+            parse_settings(r#"{"sheet":{"together":true},"clips":[{"name":"swing","fps":6}]}"#)
+                .unwrap();
+        assert_eq!(clip_plan(&model, &named), vec![named]);
     }
 
     fn small() -> ModelSettings {
