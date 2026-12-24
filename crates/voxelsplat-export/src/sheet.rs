@@ -1,5 +1,7 @@
 //! Reading a sheet's JSON file (`docs/sheet.md`), formats 1 and 2.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use crate::{Animation, ExportError};
@@ -18,6 +20,8 @@ pub struct Clip {
     pub frame_count: usize,
     pub fps: f64,
     pub looped: bool,
+    /// The clip's events: name and frame within the clip, in the order of the file.
+    pub events: Vec<(String, usize)>,
 }
 
 /// What the exporters need of a sheet's JSON file.
@@ -44,6 +48,10 @@ pub struct Sheet {
     pub clips: Vec<Clip>,
     /// The names of the views; one empty name for a sheet without rows.
     pub views: Vec<String>,
+    /// Points by name: one `[x, y, z]` for every entry of `frames`.
+    pub points: BTreeMap<String, Vec<[f64; 3]>>,
+    /// Hit boxes by name: one `[x, y, w, h]` or `None` for every entry of `frames`.
+    pub boxes: BTreeMap<String, Vec<Option<[i64; 4]>>>,
 }
 
 fn field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
@@ -157,6 +165,102 @@ fn view_names(object: &Map<String, Value>) -> Result<Vec<String>, ExportError> {
     Ok(names)
 }
 
+fn read_events(
+    clip: &Map<String, Value>,
+    place: &str,
+    frame_count: usize,
+) -> Result<Vec<(String, usize)>, ExportError> {
+    let list = match field(clip, "events") {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(list)) => list,
+        Some(other) => {
+            return Err(err(format!("{place}.events must be a list, not {other}")));
+        }
+    };
+    let mut events = Vec::new();
+    for (index, event) in list.iter().enumerate() {
+        let name = event
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| err(format!("{place}.events[{index}].name must be text")))?;
+        let frame = event
+            .get("frame")
+            .ok_or_else(|| err(format!("event {name:?} of {place} has no frame")))
+            .and_then(|v| whole(v, &format!("the frame of event {name:?} of {place}")))?
+            as usize;
+        if frame >= frame_count {
+            return Err(err(format!(
+                "the frame {frame} of event {name:?} of {place} is not below the clip's frame_count {frame_count}"
+            )));
+        }
+        events.push((name.to_owned(), frame));
+    }
+    Ok(events)
+}
+
+type Points = BTreeMap<String, Vec<[f64; 3]>>;
+type Boxes = BTreeMap<String, Vec<Option<[i64; 4]>>>;
+
+fn read_lists<T>(
+    object: &Map<String, Value>,
+    key: &str,
+    frames: usize,
+    entry: impl Fn(&Value, &str) -> Result<T, ExportError>,
+) -> Result<BTreeMap<String, Vec<T>>, ExportError> {
+    let mut out = BTreeMap::new();
+    let map = match field(object, key) {
+        None => return Ok(out),
+        Some(Value::Object(map)) => map,
+        Some(other) => return Err(err(format!("{key} must be an object, not {other}"))),
+    };
+    for (name, list) in map {
+        let Value::Array(list) = list else {
+            return Err(err(format!("{key} {name:?} must be a list, not {list}")));
+        };
+        if list.len() != frames {
+            return Err(err(format!(
+                "{key} {name:?} has {} entries, but the sheet has {frames} frames",
+                list.len()
+            )));
+        }
+        let mut entries = Vec::with_capacity(frames);
+        for (i, v) in list.iter().enumerate() {
+            entries.push(entry(v, &format!("{key} {name:?} entry {i}"))?);
+        }
+        out.insert(name.clone(), entries);
+    }
+    Ok(out)
+}
+
+fn read_points(object: &Map<String, Value>, frames: usize) -> Result<Points, ExportError> {
+    read_lists(object, "points", frames, |v, what| {
+        match v.as_array().map(Vec::as_slice) {
+            Some([x, y, z]) => Ok([number(x, what)?, number(y, what)?, number(z, what)?]),
+            _ => Err(err(format!("{what} must be [x, y, z], not {v}"))),
+        }
+    })
+}
+
+fn read_boxes(object: &Map<String, Value>, frames: usize) -> Result<Boxes, ExportError> {
+    read_lists(object, "boxes", frames, |v, what| {
+        if v.is_null() {
+            return Ok(None);
+        }
+        let bad = || {
+            err(format!(
+                "{what} must be null or four whole numbers [x, y, width, height], not {v}"
+            ))
+        };
+        match v.as_array().map(Vec::as_slice) {
+            Some([x, y, w, h]) => {
+                let n = |v: &Value| v.as_i64().ok_or_else(bad);
+                Ok(Some([n(x)?, n(y)?, n(w)?, n(h)?]))
+            }
+            _ => Err(bad()),
+        }
+    })
+}
+
 fn read_clips(
     object: &Map<String, Value>,
     stem: &str,
@@ -195,12 +299,14 @@ fn read_clips(
                 )));
             }
         };
+        let events = read_events(o, &place, frame_count as usize)?;
         Ok(Clip {
             name,
             first,
             frame_count: frame_count as usize,
             fps,
             looped,
+            events,
         })
     };
     match field(object, "clips") {
@@ -395,6 +501,8 @@ impl Sheet {
             }
         }
 
+        let points = read_points(&o, frames.len())?;
+        let boxes = read_boxes(&o, frames.len())?;
         let sheet = Sheet {
             stem: stem.to_owned(),
             image,
@@ -408,6 +516,8 @@ impl Sheet {
             frames,
             clips,
             views,
+            points,
+            boxes,
         };
         let list = animations(&sheet);
         for (i, a) in list.iter().enumerate() {
@@ -454,6 +564,17 @@ pub fn animations(sheet: &Sheet) -> Vec<Animation> {
                 frames: start..start + clip.frame_count,
                 fps: clip.fps,
                 looped: clip.looped,
+                events: clip.events.clone(),
+                points: sheet
+                    .points
+                    .iter()
+                    .map(|(n, l)| (n.clone(), l[start..start + clip.frame_count].to_vec()))
+                    .collect(),
+                boxes: sheet
+                    .boxes
+                    .iter()
+                    .map(|(n, l)| (n.clone(), l[start..start + clip.frame_count].to_vec()))
+                    .collect(),
             });
         }
     }

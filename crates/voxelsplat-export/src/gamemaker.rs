@@ -50,6 +50,9 @@ pub(crate) fn write(sheet: &Sheet) -> Result<Vec<File>, ExportError> {
             number_text(sheet.origin[1]),
             number_text(animation.fps)
         );
+        for (event, frame) in &animation.events {
+            let _ = writeln!(list, "  {event}: image_index {frame}");
+        }
     }
     files.push(File {
         name: format!("{}.gamemaker.txt", sheet.stem),

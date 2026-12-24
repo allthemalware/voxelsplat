@@ -24,6 +24,12 @@ pub struct AnimationOut {
     pub frames: Vec<i32>,
     pub fps: f64,
     pub looped: bool,
+    /// Event names with their frame within the animation.
+    pub events: Vec<(String, i32)>,
+    /// Points by name, one `[x, y, z]` per frame of the animation.
+    pub points: Vec<(String, Vec<[f64; 3]>)>,
+    /// Boxes by name, one `[x, y, w, h]` or `None` per frame of the animation.
+    pub boxes: Vec<(String, Vec<Option<[i64; 4]>>)>,
 }
 
 /// The animations of a sheet, named as in `docs/export.md`, from its sidecar.
@@ -37,6 +43,9 @@ pub fn animations_of(sidecar: &Value, stem: &str) -> Result<Vec<AnimationOut>, S
             frames: a.frames.map(|i| i as i32).collect(),
             fps: a.fps,
             looped: a.looped,
+            events: a.events.into_iter().map(|(n, f)| (n, f as i32)).collect(),
+            points: a.points.into_iter().collect(),
+            boxes: a.boxes.into_iter().collect(),
         })
         .collect())
 }

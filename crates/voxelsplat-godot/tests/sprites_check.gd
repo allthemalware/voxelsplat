@@ -43,8 +43,10 @@ func check_trap(colours: Array) -> void:
 	var frames := check_model("res://art/trap.glb", {
 		"voxels_per_tile": 8,
 		"views": [0, 1],
-		"clips": [{"name": "swing", "fps": 6, "loop": false}],
+		"clips": [{"name": "swing", "fps": 6, "loop": false, "events": {"hit": 0.5}}],
 		"sheet": {"spacing": 2},
+		"boxes": true,
+		"points": {"hub": "Blade"},
 		"render": {"tile_px": 16, "outline": [20, 16, 24], "palette_lock": {"colors": channels(colours)}},
 	}, true, true)
 	if frames == null:
@@ -52,6 +54,10 @@ func check_trap(colours: Array) -> void:
 	for animation in frames.get_animation_names():
 		expect(frames.get_animation_speed(animation) == 6.0, "trap: speed from the profile's model entry")
 		expect(not frames.get_animation_loop(animation), "trap: plays once")
+		var hub: Vector3 = frames.get_meta("points")[animation]["hub"][0]
+		var stands: Vector2 = frames.get_meta("origin")
+		expect(hub.y < stands.y and absf(hub.x - stands.x) < 0.02, "trap: the blade turns above the ground point: %s" % hub)
+		expect(frames.get_meta("events")[animation]["hit"] == 3, "trap: the blade hits in the middle of the clip")
 	check_colours("trap", frames, colours)
 
 
@@ -93,6 +99,30 @@ func sheet_images(texture: Texture2D) -> Array:
 			out.append(map.get_image() if map != null else null)
 		return out
 	return [atlas.get_image(), null, null]
+
+
+# Points and boxes are moved by the padding around a frame; what a model doesn't have is no metadata.
+func check_game_data(what: String, frames: SpriteFrames, animation: Dictionary, padding: Vector2) -> void:
+	for kind in ["points", "events", "boxes"]:
+		if animation[kind].is_empty():
+			expect(not frames.has_meta(kind), "%s: no %s" % [what, kind])
+	for point in animation["points"]:
+		var list: PackedVector3Array = frames.get_meta("points")[animation["name"]][point]
+		var direct: PackedVector3Array = animation["points"][point]
+		expect(list.size() == animation["frames"].size() and list.size() == direct.size(), "%s: %s in every frame" % [what, point])
+		for i in list.size():
+			expect(list[i].is_equal_approx(direct[i] + Vector3(padding.x, padding.y, 0)), "%s: %s in frame %d" % [what, point, i])
+	for box in animation["boxes"]:
+		var list: Array = frames.get_meta("boxes")[animation["name"]][box]
+		var direct: Array = animation["boxes"][box]
+		expect(list.size() == animation["frames"].size() and list.size() == direct.size(), "%s: %s in every frame" % [what, box])
+		for i in list.size():
+			var moved: Rect2 = direct[i]
+			if moved.has_area():
+				moved.position += padding
+			expect(list[i] == moved, "%s: %s in frame %d" % [what, box, i])
+	if not animation["events"].is_empty():
+		expect(frames.get_meta("events")[animation["name"]] == animation["events"], what + ": events")
 
 
 # Compares an imported model with a direct render.
@@ -146,6 +176,7 @@ func check_model(path: String, settings: Dictionary, lighting: bool, centered: b
 				elif sheets.size() == 1:
 					expect(texture.margin == Rect2(), place + ": no margin")
 				expect(frames.get_frame_duration(name, i) == 1.0, place + ": duration")
+			check_game_data(path + " " + name, frames, animation, frames.get_meta("origin") - origin)
 			var images := sheet_images(frames.get_frame_texture(name, 0))
 			var passes := ["color", "normal", "specular"] if lighting else ["color"]
 			for n in 3:

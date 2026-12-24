@@ -130,6 +130,9 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 	if centered:
 		before = Vector2(maxf(before.x, after.x), maxf(before.y, after.y))
 		after = before
+	var points := {}
+	var events := {}
+	var boxes := {}
 	for sheet in sheets:
 		var side: Dictionary = sheet["sidecar"]
 		var size := pair(side["frame_size"])
@@ -138,6 +141,24 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 		var margin := Rect2(before - origin, before + after - size)
 		for animation in sheet["animations"]:
 			var title := StringName(animation["name"])
+			var moved := {}
+			for point in animation["points"]:
+				var list := PackedVector3Array()
+				for p in animation["points"][point]:
+					list.append(p + Vector3(margin.position.x, margin.position.y, 0.0))
+				moved[point] = list
+			points[animation["name"]] = moved
+			events[animation["name"]] = animation["events"]
+			var shifted := {}
+			for box in animation["boxes"]:
+				var list := []
+				for r in animation["boxes"][box]:
+					var rect: Rect2 = r
+					if rect.has_area():
+						rect.position += margin.position
+					list.append(rect)
+				shifted[box] = list
+			boxes[animation["name"]] = shifted
 			frames.add_animation(title)
 			frames.set_animation_speed(title, float(animation["fps"]))
 			frames.set_animation_loop(title, bool(animation["loop"]))
@@ -149,6 +170,13 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 				texture.margin = margin
 				frames.add_frame(title, texture, 1.0)
 	frames.set_meta("origin", before)
+	# Metadata only where some animation has data of that kind.
+	for entry in [["points", points], ["events", events], ["boxes", boxes]]:
+		var any := false
+		for animation in entry[1]:
+			any = any or not entry[1][animation].is_empty()
+		if any:
+			frames.set_meta(entry[0], entry[1])
 	return frames
 
 

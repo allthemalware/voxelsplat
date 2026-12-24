@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::{Content, ExportError, File, Sheet, animations, origin_px};
+use crate::{Content, ExportError, File, Sheet, animations, number_text, origin_px};
 
 /// Text as an XML attribute value.
 fn escape(text: &str) -> String {
@@ -66,28 +66,91 @@ pub(crate) fn write(sheet: &Sheet) -> Result<Vec<File>, ExportError> {
     );
     for animation in animations(sheet) {
         let first = id(animation.frames.start)?;
-        let _ = write!(
-            out,
-            " <tile id=\"{first}\">\n  <properties>\n   <property name=\"animation\" value=\"{}\"/>\n  </properties>\n",
-            escape(&animation.name)
-        );
-        if animation.frames.len() > 1 {
-            out.push_str("  <animation>\n");
-            for (i, frame) in animation.frames.clone().enumerate() {
-                let _ = writeln!(
-                    out,
-                    "   <frame tileid=\"{}\" duration=\"{}\"/>",
-                    id(frame)?,
-                    animation.duration_ms(i)
-                );
+        // The animation's first tile, then the others that have data.
+        for (i, frame) in animation.frames.clone().enumerate() {
+            let events: Vec<&str> = animation
+                .events
+                .iter()
+                .filter(|(_, f)| *f == i)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            let mut objects = Vec::new();
+            for (name, list) in &animation.boxes {
+                if let Some([x, y, w, h]) = list[i] {
+                    objects.push(format!(
+                        "name=\"{}\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\"/>",
+                        escape(name)
+                    ));
+                }
             }
-            out.push_str("  </animation>\n");
+            for (name, list) in &animation.points {
+                let [x, y, _] = list[i];
+                objects.push(format!(
+                    "name=\"{}\" x=\"{}\" y=\"{}\">\n    <point/>\n   </object>",
+                    escape(name),
+                    number_text(x),
+                    number_text(y)
+                ));
+            }
+            if i > 0 && events.is_empty() && objects.is_empty() {
+                continue;
+            }
+            let tile = if i == 0 { first } else { id(frame)? };
+            let _ = writeln!(out, " <tile id=\"{tile}\">");
+            if i == 0 || !events.is_empty() {
+                out.push_str("  <properties>\n");
+                if i == 0 {
+                    let _ = writeln!(
+                        out,
+                        "   <property name=\"animation\" value=\"{}\"/>",
+                        escape(&animation.name)
+                    );
+                }
+                if !events.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "   <property name=\"events\" value=\"{}\"/>",
+                        escape(&events.join(","))
+                    );
+                }
+                out.push_str("  </properties>\n");
+            }
+            if !objects.is_empty() {
+                out.push_str("  <objectgroup draworder=\"index\">\n");
+                for (n, object) in objects.iter().enumerate() {
+                    let _ = writeln!(out, "   <object id=\"{}\" {object}", n + 1);
+                }
+                out.push_str("  </objectgroup>\n");
+            }
+            if i == 0 {
+                animation_element(&mut out, &animation, &id)?;
+            }
+            out.push_str(" </tile>\n");
         }
-        out.push_str(" </tile>\n");
     }
     out.push_str("</tileset>\n");
     Ok(vec![File {
         name: format!("{}.tsx", sheet.stem),
         content: Content::Text(out),
     }])
+}
+
+fn animation_element(
+    out: &mut String,
+    animation: &crate::Animation,
+    id: &dyn Fn(usize) -> Result<u64, ExportError>,
+) -> Result<(), ExportError> {
+    if animation.frames.len() > 1 {
+        out.push_str("  <animation>\n");
+        for (i, frame) in animation.frames.clone().enumerate() {
+            let _ = writeln!(
+                out,
+                "   <frame tileid=\"{}\" duration=\"{}\"/>",
+                id(frame)?,
+                animation.duration_ms(i)
+            );
+        }
+        out.push_str("  </animation>\n");
+    }
+    Ok(())
 }

@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::{Sheet, animations, number_text};
+use crate::{Animation, Sheet, animations, number_text};
 
 /// A string as Godot reads it.
 fn quote(text: &str) -> String {
@@ -83,5 +83,60 @@ pub(crate) fn write(sheet: &Sheet) -> String {
         number_text(sheet.origin[0]),
         number_text(sheet.origin[1])
     );
+    if !sheet.points.is_empty() {
+        let text = by_animation(&list, |a| {
+            a.points
+                .iter()
+                .map(|(name, list)| {
+                    let numbers: Vec<String> = list
+                        .iter()
+                        .flat_map(|p| p.iter().map(|v| number_text(*v)))
+                        .collect();
+                    format!(
+                        "{}: PackedVector3Array({})",
+                        quote(name),
+                        numbers.join(", ")
+                    )
+                })
+                .collect()
+        });
+        let _ = writeln!(out, "metadata/points = {text}");
+    }
+    if list.iter().any(|a| !a.events.is_empty()) {
+        let text = by_animation(&list, |a| {
+            a.events
+                .iter()
+                .map(|(name, frame)| format!("{}: {frame}", quote(name)))
+                .collect()
+        });
+        let _ = writeln!(out, "metadata/events = {text}");
+    }
+    if !sheet.boxes.is_empty() {
+        let text = by_animation(&list, |a| {
+            a.boxes
+                .iter()
+                .map(|(name, list)| {
+                    let rects: Vec<String> = list
+                        .iter()
+                        .map(|b| {
+                            let [x, y, w, h] = b.unwrap_or([0, 0, 0, 0]);
+                            format!("Rect2({x}, {y}, {w}, {h})")
+                        })
+                        .collect();
+                    format!("{}: [{}]", quote(name), rects.join(", "))
+                })
+                .collect()
+        });
+        let _ = writeln!(out, "metadata/boxes = {text}");
+    }
     out
+}
+
+/// A dictionary with an entry for every animation, each holding the given `"name": value` parts.
+fn by_animation(list: &[Animation], parts: impl Fn(&Animation) -> Vec<String>) -> String {
+    let entries: Vec<String> = list
+        .iter()
+        .map(|a| format!("{}: {{{}}}", quote(&a.name), parts(a).join(", ")))
+        .collect();
+    format!("{{{}}}", entries.join(", "))
 }

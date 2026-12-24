@@ -38,6 +38,9 @@ One animation is one view of one clip. With one view it is named after the clip,
 | Plays once or loops | Tag `repeat` is `"1"` for once | No | `loop` |
 | Where the character stands | Slice `origin` with a pivot | `pivot` and `anchor` of each frame, from 0 to 1 | `metadata/origin`; see below |
 | Lit by 2D lights | No | No | Yes, if the sheet has a `normal` pass in screen space |
+| [Points](game-data.md) | A slice per point, one pixel in size | `points` of each frame | `metadata/points` |
+| [Events](game-data.md#events) | Data of the cels in a layer `events` | `events` of each frame | `metadata/events` |
+| [Hit boxes](game-data.md#hit-boxes) | A slice per box; without size where there is none | `boxes` of each frame | `metadata/boxes` |
 
 ### Phaser
 
@@ -48,7 +51,11 @@ this.add.sprite(x, y, "fox").play({ key: "Walk_down", repeat: -1 });
 ```
 
 Phaser does not read the slice: call `setOrigin(originX / width, originY / height)` with the numbers of the sheet's own
-JSON, or load `fox_Walk.atlas.json` with `load.atlas`, whose frames carry it.
+JSON, or load `fox_Walk.atlas.json` with `load.atlas`, whose frames carry it. They also carry points, events and boxes:
+
+```js
+const data = sprite.frame.customData;       // {points: {hand: {x, y, z}}, events: ["release"], boxes: {body: {x, y, w, h}}}
+```
 
 ### PixiJS
 
@@ -57,6 +64,8 @@ const sheet = await Assets.load("fox_Walk.atlas.json");
 const fox = new AnimatedSprite(sheet.animations.Walk_down);
 fox.animationSpeed = 12 / 60;
 ```
+
+Points, events and boxes are in `sheet.data.frames["Walk_down_0"]`.
 
 ### Godot
 
@@ -72,6 +81,23 @@ $Fox.offset = -origin
 The file names its images relative to itself, so the folder can be anywhere in the project. It needs nothing from
 voxelsplat in the game.
 
+A sheet with [points, events or hit boxes](game-data.md) has them as metadata, by animation:
+
+```gdscript
+var frames: SpriteFrames = $Mage.sprite_frames
+var origin: Vector2 = frames.get_meta("origin")
+
+func _on_mage_frame_changed() -> void:
+    var hand: Vector3 = frames.get_meta("points")[$Mage.animation]["hand"][$Mage.frame]
+    $Mage/Glow.position = Vector2(hand.x, hand.y) - origin
+    $Mage/Glow.show_behind_parent = hand.z < 0
+    if frames.get_meta("events")[$Mage.animation].get("release") == $Mage.frame:
+        shoot()
+    var strike: Rect2 = frames.get_meta("boxes")[$Mage.animation]["strike"][$Mage.frame]
+    if strike.has_area():
+        hit(Rect2(strike.position - origin, strike.size))
+```
+
 ### GameMaker
 
 Drag the strips into the Asset Browser: the end of the name tells GameMaker how many frames to cut. If a strip arrives as one
@@ -80,6 +106,9 @@ the origin or the speed from a picture, so `<sheet>.gamemaker.txt` lists them fo
 
 A sheet of one clip names its strips `<sheet>_<view>_strip8.png`, one of several clips `<sheet>_<clip>_<view>_strip8.png`.
 Without several views the view is left out. Characters other than letters, digits and `_` become `_`.
+
+[Events](game-data.md#events) are in the same list with their `image_index`. For points and hit boxes add the sheet's own JSON to the Included
+Files and read it with `json_parse`.
 
 ### RPG Maker
 
@@ -95,3 +124,4 @@ RPG Maker centres a picture on its tile, so the cells are widened until the orig
 
 Open the `.tsx` in Tiled or add it to a map as an external tileset. The first tile of each animation plays it and has its name as the
 property `animation`. Placed as an object, the character stands on the object's position.
+[Points and hit boxes](game-data.md) are objects in each tile's collision editor, and a tile with events has their names as the property `events`.

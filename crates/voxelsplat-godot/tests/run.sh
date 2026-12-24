@@ -46,4 +46,9 @@ if [ "$second" -ne 0 ]; then
 fi
 
 VS_FIXTURE="res://rigid_trap.glb.bin" \
-    "$godot" --headless --path "$project" --script res://check.gd
+    "$godot" --headless --path "$project" --script res://check.gd 2>&1 | tee "$work/check.log"
+# An error ends a function early, and the checks after it with it.
+if grep -q "SCRIPT ERROR" "$work/check.log"; then
+    echo "FAIL: script errors" >&2
+    exit 1
+fi

@@ -12,7 +12,7 @@ mod sheet;
 mod texturepacker;
 mod tiled;
 
-use std::{fmt, ops::Range};
+use std::{collections::BTreeMap, fmt, ops::Range};
 
 use serde_json::Value;
 
@@ -49,6 +49,12 @@ pub struct Animation {
     pub frames: Range<usize>,
     pub fps: f64,
     pub looped: bool,
+    /// Event names with their frame within the animation.
+    pub events: Vec<(String, usize)>,
+    /// Points by name, one `[x, y, z]` for each frame of the animation.
+    pub points: BTreeMap<String, Vec<[f64; 3]>>,
+    /// Hit boxes by name, one `[x, y, width, height]` or `None` for each frame.
+    pub boxes: BTreeMap<String, Vec<Option<[i64; 4]>>>,
 }
 
 impl Animation {
@@ -152,7 +158,7 @@ pub fn export(sheet: &Sheet, format: Format) -> Result<Vec<File>, ExportError> {
     let (name, text) = match format {
         Format::Aseprite => (
             format!("{}.aseprite.json", sheet.stem),
-            aseprite::write(sheet),
+            aseprite::write(sheet)?,
         ),
         Format::TexturePacker => (
             format!("{}.atlas.json", sheet.stem),

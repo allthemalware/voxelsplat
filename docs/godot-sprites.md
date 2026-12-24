@@ -56,6 +56,9 @@ $Fox.centered = false
 $Fox.offset = -$Fox.sprite_frames.get_meta("origin")
 ```
 
+- [Points, events and hit boxes](game-data.md), if the settings or the model name any, as `get_meta("points")`, `get_meta("events")` and
+  `get_meta("boxes")`. They work as [described for the exported files](export.md#godot), and their positions count from the same corner as `origin`.
+
 For pixel art, set Project Settings > Rendering > Textures > Default Texture Filter to **Nearest**.
 
 ## Leaving the addon out of your game

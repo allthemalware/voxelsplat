@@ -77,11 +77,12 @@ cat >"$project/game.json" <<'JSON'
   "palette": "colours/main.hex",
   "settings": {"voxels_per_tile": 8, "views": [0, 1], "render": {"tile_px": 16, "outline": [20, 16, 24]}},
   "variants": {"night": {"palette": ["#101020", "#8080a0", "#ffffff"]}},
-  "models": [{"file": "art/trap.glb", "settings": {"clips": [{"name": "swing", "fps": 6, "loop": false}]}}]
+  "models": [{"file": "art/trap.glb", "settings": {"clips": [{"name": "swing", "fps": 6, "loop": false, "events": {"hit": 0.5}}]}}]
 }
 JSON
 printf '101018\nc04030\nf0e0c0\n' >"$project/colours/main.hex"
-sprites art/trap.glb 'profile="res://game.json"' 'settings="{\"sheet\": {\"spacing\": 2}}"'
+sprites art/trap.glb 'profile="res://game.json"' \
+    'settings="{\"sheet\": {\"spacing\": 2}, \"boxes\": true, \"points\": {\"hub\": \"Blade\"}}"'
 sprites art/night.glb 'profile="res://game.json"' 'variant="night"' 'lighting=false' 'centered=false'
 sprites art/plain.glb
 sprites art/two.glb 'settings="{\"voxels_per_tile\": 8}"' 'centered=false'
@@ -118,6 +119,8 @@ baked() { (cd "$project/.godot/imported" && stat -c '%n %y' "$1".glb-*.res); }
 check() {
     "$godot" --headless --path "$project" --script res://sprites_check.gd -- "$1" 2>&1 | tee "$work/check.log"
     grep -q "^PASS $1$" "$work/check.log" || fail "check $1"
+    # An error ends a function early, and the checks after it with it.
+    if grep -q "ERROR" "$work/check.log"; then fail "errors in check $1"; fi
 }
 
 # The first import of a fresh project is expected to need two runs, see docs/godot.md ("First import").

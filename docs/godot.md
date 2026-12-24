@@ -76,6 +76,17 @@ Each result entry is
 `animations` lists what to play from the sheet, named as in [export.md](export.md#animation-names).
 `frames` are indexes into the sidecar's `frames`.
 
+Each animation also has the [points, events and hit boxes](game-data.md) of its frames, empty if the
+model has none:
+
+```gdscript
+{"points": {"hand": PackedVector3Array},   # one Vector3(x, y, z) per frame
+ "events": {"release": 5},                 # the frame within the animation
+ "boxes": {"body": [Rect2, ...]}}          # one Rect2 per frame; size 0, 0 where nothing is drawn
+```
+
+Positions count from the top left corner of the sheet's cell, as the sidecar's `origin` does.
+
 `images` holds `color` and each requested pass (`normal`, `depth`, `part_id`, `emission`,
 `specular`) as `Image.FORMAT_RGBA8` without mipmaps. A sheet has `columns` frames per row and
 one row per entry of `views`; with the sidecar's `frame_size`, the sheet is

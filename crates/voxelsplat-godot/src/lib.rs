@@ -135,6 +135,43 @@ fn results_to_array(sheets: &[ClipSheets]) -> Result<Array<VarDictionary>, Strin
             );
             one.set(&"fps".to_variant(), &a.fps.to_variant());
             one.set(&"loop".to_variant(), &a.looped.to_variant());
+            let mut points = VarDictionary::new();
+            for (name, list) in &a.points {
+                let list: Vec<Vector3> = list
+                    .iter()
+                    .map(|p| Vector3::new(p[0] as f32, p[1] as f32, p[2] as f32))
+                    .collect();
+                points.set(
+                    &GString::from(name.as_str()).to_variant(),
+                    &PackedVector3Array::from(list.as_slice()).to_variant(),
+                );
+            }
+            one.set(&"points".to_variant(), &points.to_variant());
+            let mut events = VarDictionary::new();
+            for (name, frame) in &a.events {
+                events.set(
+                    &GString::from(name.as_str()).to_variant(),
+                    &frame.to_variant(),
+                );
+            }
+            one.set(&"events".to_variant(), &events.to_variant());
+            let mut boxes = VarDictionary::new();
+            for (name, list) in &a.boxes {
+                let mut rects = VarArray::new();
+                for b in list {
+                    let [x, y, w, h] = b.unwrap_or([0, 0, 0, 0]);
+                    let rect = Rect2::new(
+                        Vector2::new(x as f32, y as f32),
+                        Vector2::new(w as f32, h as f32),
+                    );
+                    rects.push(&rect.to_variant());
+                }
+                boxes.set(
+                    &GString::from(name.as_str()).to_variant(),
+                    &rects.to_variant(),
+                );
+            }
+            one.set(&"boxes".to_variant(), &boxes.to_variant());
             animations.push(&one.to_variant());
         }
         entry.set(&"animations".to_variant(), &animations.to_variant());

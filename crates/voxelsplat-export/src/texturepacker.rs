@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::{Sheet, animations, pretty, rect};
+use crate::{Sheet, animations, json_number, pretty, rect};
 
 fn six_places(v: f64) -> f64 {
     (v * 1e6 + 0.5).floor() / 1e6
@@ -23,18 +23,50 @@ pub(crate) fn write(sheet: &Sheet) -> String {
         for (i, frame) in animation.frames.clone().enumerate() {
             let name = format!("{}_{i:0digits$}", animation.name);
             let at = sheet.frames[frame];
-            frames.insert(
-                name.clone(),
-                json!({
-                    "frame": rect(at[0], at[1], w, h),
-                    "rotated": false,
-                    "trimmed": false,
-                    "spriteSourceSize": rect(0, 0, w, h),
-                    "sourceSize": {"w": w, "h": h},
-                    "pivot": point,
-                    "anchor": point,
-                }),
-            );
+            let mut entry = json!({
+                "frame": rect(at[0], at[1], w, h),
+                "rotated": false,
+                "trimmed": false,
+                "spriteSourceSize": rect(0, 0, w, h),
+                "sourceSize": {"w": w, "h": h},
+                "pivot": point,
+                "anchor": point,
+            });
+            let points: Map<String, Value> = animation
+                .points
+                .iter()
+                .map(|(n, l)| {
+                    let [x, y, z] = l[i];
+                    (
+                        n.clone(),
+                        json!({"x": json_number(x), "y": json_number(y), "z": json_number(z)}),
+                    )
+                })
+                .collect();
+            if !points.is_empty() {
+                entry["points"] = Value::Object(points);
+            }
+            let events: Vec<&str> = animation
+                .events
+                .iter()
+                .filter(|(_, f)| *f == i)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            if !events.is_empty() {
+                entry["events"] = json!(events);
+            }
+            let boxes: Map<String, Value> = animation
+                .boxes
+                .iter()
+                .filter_map(|(n, l)| {
+                    let [x, y, w, h] = l[i]?;
+                    Some((n.clone(), json!({"x": x, "y": y, "w": w, "h": h})))
+                })
+                .collect();
+            if !boxes.is_empty() {
+                entry["boxes"] = Value::Object(boxes);
+            }
+            frames.insert(name.clone(), entry);
             names.push(Value::from(name));
         }
         lists.insert(animation.name, Value::Array(names));
