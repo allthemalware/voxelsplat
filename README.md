@@ -194,6 +194,9 @@ one section overlaps another. `fixtures/trap_looks.scene.json` uses all of them;
 ## Using it in your game
 
 - [docs/sheet.md](docs/sheet.md) describes the layout of a sheet and its JSON file.
+- `voxelsplat-cli export` and a profile's `exports` write the frame lists that Phaser (Aseprite
+  or TexturePacker JSON), PixiJS (TexturePacker JSON) and Godot 4 (`SpriteFrames`) read, so a
+  sheet works without a loader of your own. See [docs/export.md](docs/export.md).
 - The sprite sheets, passes and JSON you export are yours. The licence covers
   voxelsplat's code, not what it draws. The licence of your own model still applies.
 - Shipping the Godot addon, the C library or the WebAssembly renderer inside a game

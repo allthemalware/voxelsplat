@@ -445,7 +445,7 @@ fn sidecar(
             entry
         })
         .collect();
-    json!({
+    let mut sidecar = json!({
         "format": 2,
         "generator": format!("voxelsplat-model {}", env!("CARGO_PKG_VERSION")),
         "model": model.name(),
@@ -473,5 +473,9 @@ fn sidecar(
         },
         "frame_offsets": offsets,
         "files": Value::Object(files),
-    })
+    });
+    if passes.contains(&"normal") {
+        sidecar["normal_space"] = serde_json::to_value(settings.render.normal_space).unwrap();
+    }
+    sidecar
 }

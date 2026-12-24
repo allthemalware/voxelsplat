@@ -11,6 +11,11 @@
     "settings": { "$ref": "#/$defs/settings" },
     "palette": { "$ref": "#/$defs/palette" },
     "variants": { "$ref": "#/$defs/variants" },
+    "exports": {
+      "type": "array",
+      "items": { "enum": ["aseprite", "texturepacker", "godot"] },
+      "uniqueItems": true
+    },
     "models": {
       "type": "array",
       "items": {

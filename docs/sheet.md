@@ -13,6 +13,7 @@ All numbers are pixels of the written image, after `scale`.
 | `generator` | The program that wrote it |
 | `model`, `animation` | The model's name and the clip's, `null` for a still or a sheet with several clips |
 | `files` | The images by kind: `color`, and `normal`, `depth`, `part_id`, `emission`, `specular` if rendered. All share one layout |
+| `normal_space` | `world` or `screen`: the axes of the `normal` image. Only there if there is a `normal` file. Engines can light a sprite with it only in `screen` space |
 | `image_size` | `[width, height]` of every image |
 | `frame_size` | `[width, height]` of one cell. All cells of a sheet are the same size |
 | `origin` | Where the model's origin lies in every cell, from the cell's top left corner. Draw the sprite with this point at the character's position on the ground |

@@ -52,10 +52,11 @@ pub struct Profile {
     layer: Layer,
     variants: BTreeMap<String, Layer>,
     models: Vec<Entry>,
+    exports: Vec<String>,
 }
 
-const TOP_KEYS: [&str; 7] = [
-    "$schema", "profile", "name", "settings", "palette", "variants", "models",
+const TOP_KEYS: [&str; 8] = [
+    "$schema", "profile", "name", "settings", "palette", "variants", "models", "exports",
 ];
 const MODEL_KEYS: [&str; 5] = ["file", "name", "settings", "palette", "variants"];
 const LAYER_KEYS: [&str; 2] = ["settings", "palette"];
@@ -257,12 +258,45 @@ impl Profile {
             }
             Some(_) => return Err(bad("profile: models must be a list")),
         }
+        let exports = match top.get("exports") {
+            None => Vec::new(),
+            Some(Value::Array(list)) => {
+                let mut names: Vec<String> = Vec::new();
+                for item in list {
+                    match item {
+                        Value::String(s) if !s.is_empty() => {
+                            if !names.contains(s) {
+                                names.push(s.clone());
+                            }
+                        }
+                        _ => {
+                            return Err(bad(format!(
+                                "profile: exports must list format names as text, not {item}"
+                            )));
+                        }
+                    }
+                }
+                names
+            }
+            Some(_) => {
+                return Err(bad(
+                    "profile: exports must be a list of format names, such as [\"godot\"]",
+                ));
+            }
+        };
         Ok(Profile {
             name,
             layer,
             variants,
             models,
+            exports,
         })
+    }
+
+    /// The names of the engine formats to write beside every sheet. They are not checked
+    /// here; the exporter knows which exist.
+    pub fn exports(&self) -> &[String] {
+        &self.exports
     }
 
     fn parse_model(

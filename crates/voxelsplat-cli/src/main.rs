@@ -1,6 +1,7 @@
 use std::{env, fs, process::ExitCode, time::Instant};
 
 mod build_cmd;
+mod export_cmd;
 mod match_cmd;
 mod model_cmd;
 
@@ -39,6 +40,9 @@ const USAGE: &str = "usage:
   voxelsplat-cli build    <game.json> -o <dir> [--variant <name>]... [--model <name>]... [--threads N]
                           (renders every model of a game profile in every variant;
                            see docs/profile.md)
+  voxelsplat-cli export   <sheet.json>... --to <name>[,<name>]... [-o <dir>]
+                          (writes the frame lists that Phaser, PixiJS and Godot read;
+                           see docs/export.md)
   voxelsplat-cli match    <image.png>... [-o <game.json>] [--colours N] [--colors N] [--tile N]
                           (reads the palette, pixel size and outline colour of a game's art
                            and writes a starting profile; without -o it prints the profile;
@@ -143,6 +147,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if args.first().is_some_and(|c| build_cmd::handles(c)) {
         return build_cmd::run(&args[1..]);
+    }
+    if args.first().is_some_and(|c| export_cmd::handles(c)) {
+        return export_cmd::run(&args[1..]);
     }
     if args.first().is_some_and(|c| match_cmd::handles(c)) {
         return match_cmd::run(&args[1..]);

@@ -7,7 +7,10 @@ use std::{
 
 use voxelsplat_model::{Profile, render_model};
 
-use crate::model_cmd::{load_model, write};
+use crate::{
+    export_cmd,
+    model_cmd::{load_model, write},
+};
 
 pub const USAGE: &str =
     "  voxelsplat-cli build    <game.json> -o <dir> [--variant <name>]... [--model <name>]...
@@ -71,6 +74,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .parent()
         .unwrap_or_else(|| Path::new(""));
 
+    let exports =
+        export_cmd::formats(profile.exports()).map_err(|e| format!("{profile_path}: {e}"))?;
+
     let mut models = profile.models();
     if models.is_empty() {
         return Err(format!("{profile_path}: the profile lists no models"));
@@ -130,6 +136,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("{} ({}): {e}", entry.name, entry.file))?;
             for sheet in &sheets {
                 for (name, bytes) in sheet.files().map_err(|e| e.to_string())? {
+                    if let Some(stem) = name.strip_suffix(".json").filter(|_| !exports.is_empty()) {
+                        let json = String::from_utf8_lossy(&bytes);
+                        for (extra, content) in export_cmd::files_for(&json, stem, &exports)
+                            .map_err(|e| format!("{name}: {e}"))?
+                        {
+                            files.push((folder.join(extra), content));
+                        }
+                    }
                     files.push((folder.join(name), bytes));
                 }
             }
