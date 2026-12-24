@@ -275,7 +275,9 @@ the edge between two cells always has an owner. `snap` plays no part in these vi
 
 `sort` sets what is drawn over what. `part` (the default) draws whole parts back to front by their
 mean depth. `splat` orders every splat of the scene by its own depth, so a large floor no longer
-covers what stands on it. A part's halo covers what is farther than the splat it surrounds and never the part's own ink.
+covers what stands on it. A halo then never covers its own part, and covers another only where
+that is clearly farther away (by more than `1 + outline_px / splat_px` cells, or splats where those are larger), so there is no line where
+two parts touch.
 
 ## Palette lock (1.6.0+)
 

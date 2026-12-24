@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use voxelsplat_contract::{
-    Light, Lighting, LookPattern, MaterialLook, NormalSpace, RenderSettings, SeparationBy,
-    SnapMode, SpeckleMode, Surface,
+    CameraKind, Light, Lighting, LookPattern, MaterialLook, NormalSpace, RenderSettings,
+    SeparationBy, SnapMode, SortMode, SpeckleMode, Surface,
 };
 
 use crate::{
@@ -439,7 +439,15 @@ pub fn render_passes_with_depth(
 ) -> Result<Passes, RenderError> {
     let parts = gather(scene, settings)?;
     let depth_range = depth.or_else(|| range_of(&parts));
-    raster(&parts, settings, depth_range)
+    // How far apart in depth two touching surfaces can seem: a cell, or a splat where
+    // splats are larger than cells. An iso tile is 1/sqrt(2) as wide as its diamond.
+    let tile = f64::from(settings.tile_px)
+        * match settings.camera.kind {
+            CameraKind::Iso => std::f64::consts::FRAC_1_SQRT_2,
+            _ => 1.0,
+        };
+    let touch = f64::from(scene.grid.voxel_size).max(f64::from(settings.splat_px) / tile);
+    raster(&parts, settings, depth_range, touch)
 }
 
 /// The fleck a cell takes and the roles whose colours replace its light and dark shades.
@@ -839,6 +847,7 @@ fn raster(
     parts: &[(f64, usize, Vec<Splat>)],
     settings: &RenderSettings,
     depth_range: Option<DepthRange>,
+    touch: f64,
 ) -> Result<Passes, RenderError> {
     let s = i64::from(settings.splat_px);
     let mut min = [i64::MAX; 2];
@@ -886,28 +895,24 @@ fn raster(
     let ox = pad - min[0];
     let oy = pad - min[1];
 
-    for (_, index, splats) in parts {
-        for sp in splats {
-            if let Some((halo, reach)) = sp.halo {
-                image.fill_rect(
-                    sp.x + ox - reach,
-                    sp.y + oy - reach,
-                    (s + 2 * reach) as u32,
-                    (s + 2 * reach) as u32,
-                    halo,
-                );
-            }
-        }
-        for sp in splats {
+    // The grey level a depth has in the depth pass.
+    let level = |d: f64| -> u8 {
+        let t = if near > far {
+            (d - far) / (near - far)
+        } else {
+            1.0
+        };
+        (1.0 + t * 254.0 + 0.5).floor().clamp(1.0, 255.0) as u8
+    };
+
+    // Draws one splat's ink into every pass.
+    macro_rules! draw_ink {
+        ($sp:expr, $index:expr) => {{
+            let sp: &Splat = $sp;
             image.fill_rect(sp.x + ox, sp.y + oy, s as u32, s as u32, sp.color);
             let (x, y, w) = (sp.x + ox, sp.y + oy, s as u32);
             normal.fill_rect(x, y, w, w, sp.normal);
-            let t = if near > far {
-                (sp.depth - far) / (near - far)
-            } else {
-                1.0
-            };
-            let grey = (1.0 + t * 254.0 + 0.5).floor().clamp(1.0, 255.0) as u8;
+            let grey = level(sp.depth);
             depth.fill_rect(x, y, w, w, [grey; 3]);
             emission.fill_rect(x, y, w, w, sp.emission);
             specular.fill_rect_rgba(x, y, w, w, sp.specular);
@@ -924,8 +929,72 @@ fn raster(
                     }
                 }
             }
-            let id = *index as u32 + 1;
+            let id = *$index as u32 + 1;
             part_id.fill_rect(x, y, w, w, [(id & 255) as u8, ((id >> 8) & 255) as u8, 0]);
+        }};
+    }
+
+    if settings.sort == SortMode::Splat {
+        // Every splat of the scene, nearest last. The sort is stable, so equal depths keep
+        // the order they have inside their part.
+        let mut order: Vec<(&usize, &Splat)> = parts
+            .iter()
+            .flat_map(|(_, index, splats)| splats.iter().map(move |sp| (index, sp)))
+            .collect();
+        order.sort_by(|a, b| a.1.depth.total_cmp(&b.1.depth).then(a.0.cmp(b.0)));
+        // The part and depth of the ink last drawn on each pixel.
+        let mut owner = vec![u32::MAX; pixels];
+        let mut owner_depth = vec![0.0f64; pixels];
+        for &(index, sp) in &order {
+            draw_ink!(sp, index);
+            let (x, y) = (sp.x + ox, sp.y + oy);
+            for py in y.max(0)..(y + s).min(i64::from(height)) {
+                for px in x.max(0)..(x + s).min(i64::from(width)) {
+                    let i = py as usize * width as usize + px as usize;
+                    owner[i] = *index as u32;
+                    owner_depth[i] = sp.depth;
+                }
+            }
+        }
+        // A halo covers empty pixels and ink of other parts that is clearly farther away
+        // than its splat, so parts that touch, like a prop and its floor, get no line
+        // where they meet.
+        for &(index, sp) in &order {
+            let Some((halo, reach)) = sp.halo else {
+                continue;
+            };
+            let margin = touch * (1.0 + reach as f64 / s as f64);
+            let (x, y) = (sp.x + ox - reach, sp.y + oy - reach);
+            let side = s + 2 * reach;
+            for py in y.max(0)..(y + side).min(i64::from(height)) {
+                for px in x.max(0)..(x + side).min(i64::from(width)) {
+                    let i = py as usize * width as usize + px as usize;
+                    if owner[i] != u32::MAX
+                        && (owner[i] == *index as u32 || owner_depth[i] + margin >= sp.depth)
+                    {
+                        continue;
+                    }
+                    image.rgba[i * 4..i * 4 + 3].copy_from_slice(&halo);
+                    image.rgba[i * 4 + 3] = 255;
+                }
+            }
+        }
+    } else {
+        for (_, index, splats) in parts {
+            for sp in splats {
+                if let Some((halo, reach)) = sp.halo {
+                    image.fill_rect(
+                        sp.x + ox - reach,
+                        sp.y + oy - reach,
+                        (s + 2 * reach) as u32,
+                        (s + 2 * reach) as u32,
+                        halo,
+                    );
+                }
+            }
+            for sp in splats {
+                draw_ink!(sp, index);
+            }
         }
     }
     if let Some(ascii) = &settings.ascii {
