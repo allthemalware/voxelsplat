@@ -2,32 +2,67 @@
 
 use voxelsplat_contract::{Camera, CameraKind};
 
-use crate::linalg::Vec3;
+use crate::linalg::{Vec3, normalize};
 
 const ISO_C: f64 = 0.612_372_435_695_794_5;
 
 pub struct Projector {
     kind: CameraKind,
     steps: u8,
+    /// `(cos, sin)` of the turn left over after the whole quarters, if any.
+    rest: Option<(f64, f64)>,
     tile: f64,
     level_m: f64,
+    ground: f64,
+    height: f64,
 }
+
+// cos and sin of 22.5, 45 and 67.5 degrees, written out so no trigonometry runs.
+const COS_22_5: f64 = 0.923_879_532_511_286_7;
+const SIN_22_5: f64 = 0.382_683_432_365_089_8;
+const COS_45: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 impl Projector {
     pub fn new(camera: Camera, tile_px: u32) -> Self {
+        let (steps, rest) = match camera.turn {
+            Some(turn) if turn.of >= 4 => {
+                let per_quarter = turn.of / 4;
+                let rest = match (turn.of, turn.step % per_quarter) {
+                    (_, 0) => None,
+                    (8, _) | (16, 2) => Some((COS_45, COS_45)),
+                    (16, 1) => Some((COS_22_5, SIN_22_5)),
+                    _ => Some((SIN_22_5, COS_22_5)),
+                };
+                ((turn.step / per_quarter) % 4, rest)
+            }
+            _ => (camera.rotation_steps % 4, None),
+        };
+        let (ground, height) = camera.tilt();
         Self {
             kind: camera.kind,
-            steps: camera.rotation_steps % 4,
+            steps,
+            rest,
             tile: f64::from(tile_px),
             level_m: (2.0_f64 / 3.0).sqrt(),
+            ground,
+            height,
         }
     }
 
-    /// Counter-clockwise quarter turns about +Z: (x, y) -> (-y, x).
+    /// Whether a cell draws every splat inside its projected cube instead of the one its
+    /// centre snaps to: tilted cameras and turns that are not whole quarters.
+    pub fn covers_cells(&self) -> bool {
+        self.kind == CameraKind::Tilt || self.rest.is_some()
+    }
+
+    /// Counter-clockwise turn about +Z: whole quarters, (x, y) -> (-y, x), then the rest.
     pub fn rotate(&self, v: Vec3) -> Vec3 {
         let mut v = v;
         for _ in 0..self.steps {
             v = [-v[1], v[0], v[2]];
+        }
+        if let Some((c, s)) = self.rest {
+            v = [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]];
         }
         v
     }
@@ -39,6 +74,9 @@ impl Projector {
             CameraKind::Side => [0.0, -1.0, 0.0],
             CameraKind::Front => [1.0, 0.0, 0.0],
             CameraKind::Top => [0.0, 0.0, 1.0],
+            CameraKind::Tilt => {
+                normalize([self.height, 0.0, self.ground]).unwrap_or([1.0, 0.0, 0.0])
+            }
         }
     }
 
@@ -58,6 +96,11 @@ impl Projector {
             CameraKind::Side => [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], toward],
             CameraKind::Front => [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], toward],
             CameraKind::Top => [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], toward],
+            CameraKind::Tilt => [
+                [0.0, 1.0, 0.0],
+                normalize([-self.ground, 0.0, self.height]).unwrap_or([0.0, 0.0, 1.0]),
+                toward,
+            ],
         }
     }
 
@@ -78,11 +121,22 @@ impl Projector {
             CameraKind::Side => (t * p[0], -t * p[2]),
             CameraKind::Front => (t * p[1], -t * p[2]),
             CameraKind::Top => (-t * p[1], -t * p[0]),
+            CameraKind::Tilt => (t * p[1], t * (self.ground * p[0] - self.height * p[2])),
         }
     }
 
-    /// 0 = top/full, 1 = left face, 2 = right face. Only the iso camera shades by face.
+    /// 0 = top/full, 1 = left face, 2 = right face. Only the iso and tilted cameras shade
+    /// by face.
     pub fn shade_class(&self, n: Vec3) -> u8 {
+        if self.kind == CameraKind::Tilt {
+            return if n[2] >= n[0].max(n[1].abs()) {
+                0
+            } else if n[1] > 0.5 * n[0] {
+                2
+            } else {
+                1
+            };
+        }
         if self.kind != CameraKind::Iso {
             return 0;
         }
@@ -120,6 +174,7 @@ mod tests {
             Camera {
                 kind: CameraKind::Iso,
                 rotation_steps: 4,
+                ..Camera::default()
             },
             32,
         );
@@ -128,6 +183,7 @@ mod tests {
             Camera {
                 kind: CameraKind::Iso,
                 rotation_steps: 1,
+                ..Camera::default()
             },
             32,
         );
@@ -147,6 +203,7 @@ mod tests {
                 Camera {
                     kind,
                     rotation_steps: 0,
+                    ..Camera::default()
                 },
                 32,
             );

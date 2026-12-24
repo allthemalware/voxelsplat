@@ -45,6 +45,7 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
   "parts": {"Blade": {"strike": true}},
   "clips": [{"name": "fire", "fps": 12, "loop": false, "in_place": false, "max_frames": 240}],
   "views": [0, 1, 2, 3],
+  "directions": 0,
   "scale": 1,
   "passes": ["normal", "depth", "part_id", "emission"],
   "render": {}
@@ -79,6 +80,13 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
   sideways travel of the shallowest moving node, keeping its height.
 - `views`: camera `rotation_steps`, one sheet row per entry. The sheet has one column per
   frame.
+- `directions`: 0 (the default), 4, 8 or 16. With 0, `views` are quarter turns as above. With
+  4, 8 or 16, each view is a step below that number: the scene turns counter-clockwise by
+  `step / directions` of a full turn (camera `turn`, `rotation_steps` stays 0), and each sidecar
+  row also gets `"turn": {"step": s, "of": n}`. Any other value, or a view that is not below
+  `directions`, is an error. It works with every camera; with `render.camera.kind` `tilt`, the
+  eight steps of `directions: 8` show a model facing down, down-right, right, up-right, up,
+  up-left, left and down-left. A model faces +X in the scene, so step 0 looks at the viewer.
 - `scale`: whole-number enlargement of the written sheets.
 - `passes`: extra sheets, among `normal`, `depth`, `part_id`, `emission`, `specular`. Depth is
   normalized over every frame and view together.

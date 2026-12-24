@@ -495,6 +495,93 @@ fn fleck_of<'a>(
     (kind, light_role, dark_role)
 }
 
+/// A cell's projected cube in splat units: three half-edges, whose sums and reach bound
+/// the splats whose centres fall inside it.
+struct Cube {
+    edges: [(f64, f64); 3],
+    /// For each edge, the sum over all edges of `|cross(e_j, e_i)|`.
+    bound: [f64; 3],
+    half_width: f64,
+    half_height: f64,
+}
+
+/// Where a splat's centre is sampled, in splats: a little left and up, so a centre on the
+/// edge between two cells has exactly one owner.
+const SAMPLE_X: f64 = 1.0 / 65_536.0;
+const SAMPLE_Y: f64 = 5.0 / 524_288.0;
+
+impl Cube {
+    fn new(
+        projector: &Projector,
+        world: &crate::linalg::Mat4,
+        voxel_size: f64,
+        splat_px: f64,
+        part_id: &str,
+    ) -> Result<Self, RenderError> {
+        let m = &world.0;
+        let half = voxel_size / 2.0;
+        let edge = |axis: usize| {
+            let mut d = [0.0; 3];
+            d[axis] = half;
+            let linear = [
+                m[0] * d[0] + m[1] * d[1] + m[2] * d[2],
+                m[4] * d[0] + m[5] * d[1] + m[6] * d[2],
+                m[8] * d[0] + m[9] * d[1] + m[10] * d[2],
+            ];
+            let (x, y) = projector.project(projector.rotate(linear));
+            (x / splat_px, y / splat_px)
+        };
+        let edges = [edge(0), edge(1), edge(2)];
+        let cross = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;
+        let bound = [0, 1, 2].map(|i| {
+            let mut sum = 0.0;
+            for e in edges {
+                sum += cross(e, edges[i]).abs();
+            }
+            sum
+        });
+        let half_width = edges[0].0.abs() + edges[1].0.abs() + edges[2].0.abs();
+        let half_height = edges[0].1.abs() + edges[1].1.abs() + edges[2].1.abs();
+        let limit = MAX_SCREEN_EXTENT / splat_px;
+        if !(half_width <= limit && half_height <= limit) {
+            return Err(RenderError::PartTooFar {
+                part_id: part_id.to_owned(),
+            });
+        }
+        Ok(Self {
+            edges,
+            bound,
+            half_width,
+            half_height,
+        })
+    }
+
+    /// The splats whose sampled centres lie inside the cube projected around `c`.
+    fn reach(&self, c: (f64, f64)) -> Vec<(i64, i64)> {
+        let lo_x = (c.0 - self.half_width).floor() as i64 - 1;
+        let hi_x = (c.0 + self.half_width).ceil() as i64 + 1;
+        let lo_y = (c.1 - self.half_height).floor() as i64 - 1;
+        let hi_y = (c.1 + self.half_height).ceil() as i64 + 1;
+        let mut found = Vec::new();
+        for ky in lo_y..=hi_y {
+            for kx in lo_x..=hi_x {
+                let q = (kx as f64 - SAMPLE_X - c.0, ky as f64 - SAMPLE_Y - c.1);
+                let inside = (0..3).all(|i| {
+                    let e = self.edges[i];
+                    if e.0 * e.0 + e.1 * e.1 <= 1e-18 {
+                        return true;
+                    }
+                    (q.0 * e.1 - q.1 * e.0).abs() <= self.bound[i] + 1e-9
+                });
+                if inside {
+                    found.push((kx, ky));
+                }
+            }
+        }
+        found
+    }
+}
+
 /// Projects, shades and orders the visible splats: parts back to front, each part's
 /// splats back to front. Entries are (part depth, part index, splats).
 fn gather(
@@ -517,6 +604,7 @@ fn gather(
     let lit = settings.lighting.is_some();
     let screen = projector.screen_axes();
     let mut role_numbers: BTreeMap<&str, u32> = BTreeMap::new();
+    let cover = projector.covers_cells();
 
     // (part depth, index, splats)
     let mut parts: Vec<(f64, usize, Vec<Splat>)> = Vec::new();
@@ -525,6 +613,17 @@ fn gather(
         let part_outline = settings.part_outlines.get(&part.id);
         let mut splats = Vec::with_capacity(part.cells.len());
         let mut centroid = [0.0; 3];
+        let cube = if cover {
+            Some(Cube::new(
+                &projector,
+                &part.world,
+                size,
+                s as f64,
+                &part.id,
+            )?)
+        } else {
+            None
+        };
         for cell in &part.cells {
             let role = match cell.role {
                 0 => part.role.as_str(),
@@ -560,8 +659,9 @@ fn gather(
                     part_id: part.id.clone(),
                 });
             }
-            let kx = snap(sx / s as f64, settings.snap) as i64;
-            let ky = snap(sy / s as f64, settings.snap) as i64;
+            let reach = cube
+                .as_ref()
+                .map(|cube| cube.reach((sx / s as f64, sy / s as f64)));
 
             let factor = match &settings.lighting {
                 Some(lighting) => light_at(lighting, world_point, world_normal),
@@ -656,7 +756,7 @@ fn gather(
             let next_role = role_numbers.len() as u32;
             let role_number = *role_numbers.entry(role).or_insert(next_role);
             let encode = |v: f64| to_u8((v * 0.5 + 0.5) * 255.0);
-            splats.push(Splat {
+            let splat = |kx: i64, ky: i64| Splat {
                 normal: match settings.normal_space {
                     NormalSpace::World => normal,
                     NormalSpace::Screen => screen.map(|axis| dot(normal, axis)),
@@ -676,11 +776,29 @@ fn gather(
                 halo,
                 part: index as u32,
                 role: role_number,
-            });
+            };
+            match reach {
+                Some(reach) => {
+                    for (kx, ky) in reach {
+                        splats.push(splat(kx, ky));
+                    }
+                }
+                None => {
+                    let kx = snap(sx / s as f64, settings.snap) as i64;
+                    let ky = snap(sy / s as f64, settings.snap) as i64;
+                    splats.push(splat(kx, ky));
+                }
+            }
         }
         let n = part.cells.len().max(1) as f64;
         let part_depth = projector.depth(centroid.map(|v| v / n));
-        splats.sort_by(|a, b| a.depth.total_cmp(&b.depth).then(a.coord.cmp(&b.coord)));
+        splats.sort_by(|a, b| {
+            a.depth
+                .total_cmp(&b.depth)
+                .then(a.coord.cmp(&b.coord))
+                .then(a.y.cmp(&b.y))
+                .then(a.x.cmp(&b.x))
+        });
         parts.push((part_depth, index, splats));
     }
     parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));

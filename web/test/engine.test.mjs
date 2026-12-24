@@ -90,5 +90,5 @@ test("errors carry the renderer's message and leave it working", async () => {
   assert.throws(() => engine.addMesh(new Uint8Array(3)), /input ends early/);
   assert.throws(() => engine.setSettings(1234, {}), /unknown scene/);
   assert.equal(engine.render(engine.buildScene(trap())).images.length, 1);
-  assert.equal(engine.info().format_version, "1.5.0");
+  assert.equal(engine.info().format_version, "1.6.0");
 });

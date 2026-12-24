@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub const FORMAT_VERSION: &str = "1.5.0";
+pub const FORMAT_VERSION: &str = "1.6.0";
 pub const SUPPORTED_MAJOR: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,14 +68,126 @@ pub enum CameraKind {
     Front,
     /// Orthographic, camera above looking down; +X is screen up, -Y is screen right.
     Top,
+    /// Orthographic, camera on +X raised above the floor; +Y is screen right (1.6).
+    Tilt,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Default `ground` of a tilted camera.
+pub const DEFAULT_GROUND: f64 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Camera {
     pub kind: CameraKind,
     /// Counter-clockwise quarter turns about +Z applied to the scene before projection.
     pub rotation_steps: u8,
+    /// How tall a floor tile looks on a `tilt` camera, as a share of its width (1.6;
+    /// 0 to 1). Missing means [`DEFAULT_GROUND`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground: Option<f64>,
+    /// How tall an upright tile looks on a `tilt` camera, as a share of its width (1.6;
+    /// 0 to 1). Missing means `sqrt(1 - ground²)`, a true orthographic view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// Turn in 4, 8 or 16 directions, in place of `rotation_steps` (1.6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+}
+
+impl Camera {
+    /// `ground` and `height` of a tilted camera, defaults filled in.
+    pub fn tilt(&self) -> (f64, f64) {
+        let ground = self.ground.unwrap_or(DEFAULT_GROUND);
+        let height = self
+            .height
+            .unwrap_or_else(|| (1.0 - ground * ground).max(0.0).sqrt());
+        (ground, height)
+    }
+
+    /// Whether any field new in 1.6 is set.
+    pub fn uses_1_6_fields(&self) -> bool {
+        self.kind == CameraKind::Tilt
+            || self.ground.is_some()
+            || self.height.is_some()
+            || self.turn.is_some()
+    }
+
+    fn validate(&self) -> Result<(), ValidationError> {
+        use ValidationError::InvalidRenderSetting as Bad;
+        for value in [self.ground, self.height].into_iter().flatten() {
+            if self.kind != CameraKind::Tilt {
+                return Err(Bad("camera.ground/height need camera.kind tilt"));
+            }
+            if !(0.0..=1.0).contains(&value) {
+                return Err(Bad("camera.ground/height must be between 0 and 1"));
+            }
+        }
+        if self.kind == CameraKind::Tilt && self.tilt() == (0.0, 0.0) {
+            return Err(Bad("camera.ground and camera.height can't both be 0"));
+        }
+        if let Some(turn) = self.turn {
+            if ![4, 8, 16].contains(&turn.of) || turn.step >= turn.of {
+                return Err(Bad("camera.turn needs of 4, 8 or 16 and a step below it"));
+            }
+            if self.rotation_steps != 0 {
+                return Err(Bad("camera.turn replaces camera.rotation_steps; set one"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `step / of` of a full counter-clockwise turn about +Z (1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub step: u8,
+    /// Number of directions: 4, 8 or 16.
+    pub of: u8,
+}
+
+/// What is drawn over what (1.6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortMode {
+    /// Whole parts, back to front by their mean depth, each part's splats inside it.
+    #[default]
+    Part,
+    /// Every splat of the scene by its own depth, so a floor never covers what stands on it.
+    Splat,
+}
+
+fn is_default_sort(sort: &SortMode) -> bool {
+    *sort == SortMode::Part
+}
+
+/// How a [`PaletteLock`] mixes entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dither {
+    /// Each pixel takes its nearest entry.
+    #[default]
+    None,
+    /// Two entries alternate in a 4x4 pattern where a mix is nearer than one alone.
+    Ordered,
+}
+
+/// Largest accepted number of palette lock colours.
+pub const MAX_LOCK_COLORS: usize = 256;
+
+/// Limits the finished colour image to a list of colours (1.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaletteLock {
+    /// 1 to 256 colours; the first of equally near ones wins.
+    pub colors: Vec<[u8; 3]>,
+    #[serde(default)]
+    pub dither: Dither,
+    /// How much of the mix ordered dithering shows, 0 to 1.
+    #[serde(default = "full_strength")]
+    pub strength: f64,
+}
+
+fn full_strength() -> f64 {
+    1.0
 }
 
 /// Which hash drives the per-cell speckle.
@@ -192,6 +304,13 @@ pub struct RenderSettings {
     /// Lines between overlapping sections (1.5); missing or `null` is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub separation: Option<Separation>,
+    /// Drawing order (1.6).
+    #[serde(skip_serializing_if = "is_default_sort")]
+    pub sort: SortMode,
+    /// Limits the finished colour image, outlines included, to these colours (1.6);
+    /// missing or `null` is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub palette_lock: Option<PaletteLock>,
 }
 
 /// Names of the looks every scene may use without defining them.
@@ -474,6 +593,8 @@ impl Default for RenderSettings {
             part_outlines: BTreeMap::new(),
             role_outlines: BTreeMap::new(),
             separation: None,
+            sort: SortMode::Part,
+            palette_lock: None,
         }
     }
 }
@@ -573,6 +694,11 @@ impl Scene {
                     "looks, surfaces, outlines and separation need format_version 1.5.0 or later",
                 ));
             }
+            if render.uses_1_6_fields() && parse_version(&self.format_version) < Some((1, 6, 0)) {
+                return Err(ValidationError::InvalidRenderSetting(
+                    "tilt, turn, sort and palette_lock need format_version 1.6.0 or later",
+                ));
+            }
         }
 
         let mut ids = BTreeSet::new();
@@ -656,6 +782,25 @@ impl RenderSettings {
             && self.separation.is_none())
     }
 
+    /// Whether any field new in 1.6 is set.
+    pub fn uses_1_6_fields(&self) -> bool {
+        self.camera.uses_1_6_fields() || self.sort != SortMode::Part || self.palette_lock.is_some()
+    }
+
+    fn validate_1_6(&self) -> Result<(), ValidationError> {
+        use ValidationError::InvalidRenderSetting as Bad;
+        self.camera.validate()?;
+        if let Some(lock) = &self.palette_lock {
+            if !(1..=MAX_LOCK_COLORS).contains(&lock.colors.len()) {
+                return Err(Bad("palette_lock.colors needs 1 to 256 colours"));
+            }
+            if !(0.0..=1.0).contains(&lock.strength) {
+                return Err(Bad("palette_lock.strength must be between 0 and 1"));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_1_5(&self) -> Result<(), ValidationError> {
         use ValidationError::InvalidRenderSetting as Bad;
         for look in self.looks.values() {
@@ -714,6 +859,7 @@ impl RenderSettings {
 
     pub fn validate(&self) -> Result<(), ValidationError> {
         self.validate_1_5()?;
+        self.validate_1_6()?;
         if self.tile_px == 0 || self.tile_px > MAX_TILE_PX {
             return Err(ValidationError::InvalidRenderSetting("tile_px"));
         }
@@ -1355,5 +1501,60 @@ mod tests {
             let scene: Scene = serde_json::from_str(fixture).expect("fixture must be valid JSON");
             assert_eq!(scene.validate(), Ok(()));
         }
+    }
+
+    fn camera(json: &str) -> Result<RenderSettings, String> {
+        let text = format!(r#"{{"camera":{json}}}"#);
+        let settings: RenderSettings = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        settings.validate().map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
+
+    #[test]
+    fn tilt_fills_in_its_defaults_and_checks_its_ranges() {
+        let (ground, height) = camera(r#"{"kind":"tilt"}"#).unwrap().camera.tilt();
+        assert_eq!((ground, height), (0.5, 0.75_f64.sqrt()));
+        let settings = camera(r#"{"kind":"tilt","ground":1,"height":1}"#).unwrap();
+        assert_eq!(settings.camera.tilt(), (1.0, 1.0));
+        for (json, names) in [
+            (r#"{"kind":"tilt","ground":1.1}"#, "camera.ground/height"),
+            (r#"{"kind":"tilt","height":-0.1}"#, "camera.ground/height"),
+            (r#"{"kind":"iso","ground":0.5}"#, "camera.kind tilt"),
+            (r#"{"kind":"tilt","ground":0,"height":0}"#, "both be 0"),
+            (r#"{"turn":{"step":0,"of":6}}"#, "camera.turn"),
+            (r#"{"turn":{"step":8,"of":8}}"#, "camera.turn"),
+            (
+                r#"{"turn":{"step":1,"of":8},"rotation_steps":1}"#,
+                "rotation_steps",
+            ),
+        ] {
+            let error = camera(json).unwrap_err();
+            assert!(error.contains(names), "{json}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_palette_lock_checks_its_colours_and_strength() {
+        let lock = |json: &str| {
+            let text = format!(r#"{{"palette_lock":{json}}}"#);
+            serde_json::from_str::<RenderSettings>(&text)
+                .unwrap()
+                .validate()
+        };
+        assert!(lock(r#"{"colors":[[0,0,0]]}"#).is_ok());
+        assert!(lock(r#"{"colors":[]}"#).is_err());
+        assert!(lock(r#"{"colors":[[0,0,0]],"strength":1.5}"#).is_err());
+    }
+
+    #[test]
+    fn the_1_6_fields_need_format_1_6_and_stay_out_of_older_json() {
+        let written = serde_json::to_string(&RenderSettings::default()).unwrap();
+        for name in ["ground", "height", "turn", "sort", "palette_lock"] {
+            assert!(!written.contains(&format!("\"{name}\"")), "{name}");
+        }
+        let mut scene = with_1_5(camera(r#"{"kind":"tilt"}"#).unwrap());
+        assert!(scene.validate().unwrap_err().to_string().contains("1.6.0"));
+        scene.format_version = "1.6.0".to_owned();
+        assert!(scene.validate().is_ok());
     }
 }

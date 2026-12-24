@@ -115,6 +115,10 @@ pub struct ModelSettings {
     pub clips: Vec<ClipSettings>,
     /// Camera `rotation_steps` of each row of the sheet.
     pub views: Vec<u8>,
+    /// 0 reads `views` as quarter turns; 4, 8 or 16 reads them as steps of that many
+    /// directions, each below it.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub directions: u8,
     /// Whole-number enlargement of the written sheets.
     pub scale: u32,
     /// Extra sheets besides colour: `normal`, `depth`, `part_id`, `emission`, `specular`.
@@ -138,6 +142,7 @@ impl Default for ModelSettings {
             parts: BTreeMap::new(),
             clips: Vec::new(),
             views: vec![0],
+            directions: 0,
             scale: 1,
             passes: Vec::new(),
             render: RenderSettings::default(),
@@ -158,6 +163,10 @@ pub fn pass_suffix(pass: &str) -> &'static str {
         "specular" => "_specular",
         _ => "",
     }
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 fn bad(message: impl Into<String>) -> ModelError {
@@ -209,6 +218,17 @@ impl ModelSettings {
         }
         if self.views.is_empty() {
             return Err(bad("views must list at least one camera rotation"));
+        }
+        if ![0, 4, 8, 16].contains(&self.directions) {
+            return Err(bad("directions must be 0, 4, 8 or 16"));
+        }
+        if self.directions != 0 {
+            if let Some(view) = self.views.iter().find(|&&v| v >= self.directions) {
+                return Err(bad(format!(
+                    "views must each be below directions ({}), but one is {view}",
+                    self.directions
+                )));
+            }
         }
         for pass in &self.passes {
             if pass != "color" && pass != "id" && !PASS_NAMES.contains(&pass.as_str()) {

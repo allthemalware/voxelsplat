@@ -470,7 +470,15 @@ pub(crate) fn view_settings(
     view: u8,
 ) -> voxelsplat_contract::RenderSettings {
     let mut render = settings.render.clone();
-    render.camera.rotation_steps = view;
+    if settings.directions == 0 {
+        render.camera.rotation_steps = view;
+    } else {
+        render.camera.rotation_steps = 0;
+        render.camera.turn = Some(voxelsplat_contract::Turn {
+            step: view,
+            of: settings.directions,
+        });
+    }
     for (name, rgb) in &roles.palette {
         render.palette.entry(name.clone()).or_insert(*rgb);
     }

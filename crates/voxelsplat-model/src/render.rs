@@ -322,11 +322,15 @@ fn sidecar(
         .enumerate()
         .map(|(row, &view)| {
             let camera = view_settings(settings, &run.roles, view).camera;
-            json!({
+            let mut entry = json!({
                 "row": row,
                 "camera": serde_json::to_value(camera.kind).unwrap(),
                 "rotation_steps": camera.rotation_steps,
-            })
+            });
+            if settings.directions != 0 {
+                entry["turn"] = json!({"step": view, "of": settings.directions});
+            }
+            entry
         })
         .collect();
     json!({

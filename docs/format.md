@@ -8,7 +8,7 @@ replacement for `.blend` or glTF.
 
 - The file is UTF-8 JSON.
 - `format_version` is a semantic version string. Readers reject an unknown major
-  version and accept any minor version of a known one. Writers emit `1.5.0`.
+  version and accept any minor version of a known one. Writers emit `1.6.0`.
 - Readers ignore fields they do not know, so a file from a newer minor version
   still loads; those fields are dropped, not kept, when a tool rewrites the file.
 - Coordinates are right handed: +X faces forward, +Y faces left, +Z is up.
@@ -242,6 +242,52 @@ takes `color`, inside the nearer section's ink. Sections that do not overlap on
 screen get no line. Lines are drawn after ASCII texturing. Halo and separation
 pixels stay out of the auxiliary passes, and separation changes only the colour
 image.
+
+## Tilted cameras and directions (1.6.0+)
+
+These fields need `format_version` 1.6.0 or later. A scene that sets none of them
+renders exactly as before.
+
+`camera.kind: "tilt"` looks down at the scene from any height. The camera stands on +X,
+raised above the floor, with +Y to the right, so a model that faces +X looks at the
+viewer. `ground` (0.5; 0 to 1) is how tall a floor tile looks as a share of its width, and
+`height` (0 to 1) the same for an upright tile. Without `height` it is
+`sqrt(1 - ground²)`, a true orthographic view. Setting both to 1 gives the oblique view of
+classic role-playing games, where floors and walls both keep their full size; `ground` 0
+is the `front` camera. A point lands at `x = tile_px · y`, `y = tile_px · (ground · x - height · z)`
+in the turned space, screen y pointing down.
+
+Without `lighting`, a tilted camera shades by face like the iso one: tops at full colour,
+walls that face the viewer or the left times `look.left_shade`, walls that face the right (normal
+`y > x / 2`) times `look.right_shade`.
+
+`camera.turn` `{"step": s, "of": n}` turns the scene counter-clockwise about +Z by `s/n` of a
+full turn, with `n` 4, 8 or 16. It works on every camera and replaces `rotation_steps`. On a tilted
+camera the eight steps show a model facing down, down-right, right, up-right, up, up-left, left and
+down-left.
+
+On a tilted camera, or with a turn that is not a whole quarter, a cell covers every splat whose
+centre lies inside its projected cube, in place of the one splat its own centre snaps to, which would
+leave pinholes. Centres are sampled `2^-16` of a splat towards the left and `5 · 2^-19` upwards, so a centre on
+the edge between two cells always has an owner. `snap` plays no part in these views.
+
+## Drawing order (1.6.0+)
+
+`sort` sets what is drawn over what. `part` (the default) draws whole parts back to front by their
+mean depth. `splat` orders every splat of the scene by its own depth, so a large floor no longer
+covers what stands on it. A part's halo covers what is farther than the splat it surrounds and never the part's own ink.
+
+## Palette lock (1.6.0+)
+
+`palette_lock` `{"colors": [...], "dither": "none"|"ordered", "strength": 1}` limits the finished colour
+image to 1 to 256 colours. It runs last, so halos, separation lines and characters are included;
+`quantize` changes ink only. The other passes do not change. Each pixel takes the nearest
+colour by squared RGB distance, the first one on ties. With `ordered`, two colours alternate in a 4x4
+pattern where their mix is nearer: for the nearest colour `a` and every other colour `b`,
+`t` is the position of the pixel's colour along `a` to `b`, limited to 0 to 0.5, and the `b` with
+the lowest `|c - (a + t(b - a))|² + t(1 - t)|b - a|² / 8` is mixed in where the pattern's threshold is
+below `t · strength`. The pattern lies on the splat grid through the scene origin, so it keeps
+its place from frame to frame.
 
 ## Compatibility
 
