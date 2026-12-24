@@ -90,6 +90,17 @@ fn write_png(path: &str, image: &voxelsplat_core::render::Image, scale: u32) -> 
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("voxelsplat-cli {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        _ => {}
+    }
     if let Some(command) = args.first().filter(|c| model_cmd::handles(c)) {
         return model_cmd::run(command, &args[1..]);
     }

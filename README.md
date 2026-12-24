@@ -91,11 +91,17 @@ The goal is a tool anyone can use to make art in this style, not only for one ga
 
 A live preview window and a faster GPU preview inside Blender are planned; see [PLAN.md](PLAN.md).
 
-Status: early, version 0.1. The scene format is versioned (`docs/format.md`) and may still gain fields.
+Status: early, version 0.2. The scene format is versioned (`docs/format.md`) and may still gain fields.
 
-## Install the Blender extension
+## Install
 
-Download the ZIP for your platform from the releases page, then in Blender use Preferences → Get Extensions → Install from Disk. Linux builds are tested in Blender on every change; macOS and Windows builds pass the renderer tests but have not yet been tried inside Blender. See [blender_extension/README.md](blender_extension/README.md) for the workflow, conventions and building from source.
+Everything is on the [releases page](https://github.com/allthemalware/voxelsplat/releases). When GitHub had no macOS machine to build on, that release has no macOS files.
+
+**Blender extension.** Download the ZIP for your platform, then in Blender use Preferences → Get Extensions → Install from Disk. Linux builds are tested in Blender on every change; macOS and Windows builds pass the renderer tests but have not yet been tried inside Blender. See [blender_extension/README.md](blender_extension/README.md) for the workflow, conventions and building from source.
+
+**Godot addon.** Download `voxelsplat-godot-<version>.zip` and unpack it into your Godot project, so that `addons/voxelsplat/voxelsplat.gdextension` exists. See [docs/godot.md](docs/godot.md).
+
+**Command line.** Download `voxelsplat-cli-<version>-<platform>.zip` (`linux-x64`, `windows-x64` or `macos-arm64`) and unpack it anywhere. Run `voxelsplat-cli --help` for the commands.
 
 ## In the browser
 
@@ -182,6 +188,17 @@ the `specular` pass and for highlights under `lighting`. `part_outlines` and
 `role_outlines` choose the halo of each section, and `separation` draws lines where
 one section overlaps another. `fixtures/trap_looks.scene.json` uses all of them;
 `docs/format.md` has the details.
+
+## Using it in your game
+
+- The sprite sheets, passes and JSON you export are yours. The licence covers
+  voxelsplat's code, not what it draws. The licence of your own model still applies.
+- Shipping the Godot addon, the C library or the WebAssembly renderer inside a game
+  means the game ships GPL-3.0-or-later code, so the whole game has to be distributed
+  under compatible terms. A game that can't do that should render its sheets
+  beforehand and ship the images.
+
+This is a summary, not legal advice; the licence text is in [LICENSE](LICENSE).
 
 ## Development
 

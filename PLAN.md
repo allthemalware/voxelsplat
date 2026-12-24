@@ -1,6 +1,6 @@
 # voxelsplat: Architecture and Delivery Plan
 
-**Status:** revised 30 October 2026
+**Status:** revised 23 December 2026
 **Supported host:** Blender 4.2+ extension; initial release targets Linux x86_64, then Windows x86_64 and macOS arm64.
 
 ## Product boundary
@@ -110,7 +110,7 @@ No mode promises watertight output without topology prerequisites. The validator
 
 ### M4 — Optional products and integrations
 
-- [ ] Add multi-angle/turntable export after fixed camera views are stable.
+- [x] Add multi-angle/turntable export after fixed camera views are stable: done on the web page and in `voxelsplat-model`; the Blender extension does not have it yet.
 - [x] Gorecraft speckle parity as an opt-in `look.speckle: "gorecraft"` mode, tested against vectors from the game's own implementation (full rig adapter still pending; the left-handed world conversion stays on the consumer side).
 - [x] Load glTF models and render their clips to sheets in Rust (`voxelsplat-model`, CLI `model-info` and `model`; `docs/model.md`), including skinned and morphing meshes, posed every frame.
 - [ ] Consider skinned meshes only after defining how animated deformation maps to stable part-space voxel identities.

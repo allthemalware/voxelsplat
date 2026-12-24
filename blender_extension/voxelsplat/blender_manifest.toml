@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "voxelsplat"
-version = "0.1.0"
+version = "0.2.0"
 name = "VoxelSplat"
 tagline = "Export and render voxel-ready rigid parts"
 maintainer = "allthemalware <40645023+allthemalware@users.noreply.github.com>"

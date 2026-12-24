@@ -1,6 +1,6 @@
 # VoxelSplat Blender Extension
 
-VoxelSplat exports evaluated Blender mesh collections to the VoxelSplat 1.3
+VoxelSplat exports evaluated Blender mesh collections to the VoxelSplat 1.4
 scene contract and renders previews or PNG sprite sheets with the native CPU
 renderer. It needs Blender 4.2 or newer.
 

@@ -315,7 +315,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "voxelsplat-contract",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-contract"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "font8x8",
  "png",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "voxelsplat-contract",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-godot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "godot",
  "serde",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
  "png",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "voxelsplat-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
