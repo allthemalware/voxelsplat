@@ -11,7 +11,7 @@ from bpy.types import Operator, Panel, PropertyGroup, UIList
 from .blender_scene import build_collection_contract, collection_roles, inspect_collection, settings_palette
 from .contract import ASCII_RAMPS, unknown_roles
 from .native import load_native
-from .sprite import assemble_sprite_sheet, encode_png, sidecar_json
+from .sprite import assemble_sprite_sheet, encode_png, sheet_details, sidecar_json
 
 
 def _get_collection(context):
@@ -271,6 +271,9 @@ def _write_sheet(context, frames, output, pass_frames=None):
             "seed": settings.seed, "topology_mode": settings.topology_mode}
     png, sidecar = assemble_sprite_sheet(frames, grid, fps)
     output = Path(bpy.path.abspath(output))
+    camera = {"kind": settings.camera_kind, "rotation_steps": settings.rotation_steps}
+    sidecar.update(sheet_details(output.stem, len(frames), fps, camera,
+                                 PASS_FILES if pass_frames else (), settings.normal_space))
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(png)
     output.with_suffix(".json").write_text(sidecar_json(sidecar), encoding="utf-8")

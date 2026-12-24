@@ -24,6 +24,48 @@ def encode_png(width, height, rgba):
             chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
 
 
+# What each quarter turn of a camera shows (docs/sheet.md).
+VIEW_NAMES = {
+    "iso": ("iso_front_right", "iso_back_right", "iso_back_left", "iso_front_left"),
+    "front": ("front", "right", "back", "left"),
+    "side": ("right", "back", "left", "front"),
+    "top": ("top", "top_1", "top_2", "top_3"),
+}
+
+
+def sheet_details(base, frame_count, fps, camera, pass_suffixes=(), normal_space="world"):
+    """The sidecar fields that name a sheet's images, clip and view (docs/sheet.md).
+
+    ``base`` is the sheet's file name without ``.png``, ``camera`` the render settings'
+    camera and ``pass_suffixes`` pairs of a pass and its file name suffix.
+    """
+    still = frame_count == 1
+    files = {"color": f"{base}.png"}
+    files.update({name: f"{base}_{suffix}.png" for name, suffix in pass_suffixes})
+    clip = {
+        "name": "still" if still else base,
+        "first": 0,
+        "frame_count": frame_count,
+        "fps": fps,
+        "loop": not still,
+        "times": [round(i / fps, 6) for i in range(frame_count)],
+    }
+    turn = camera["rotation_steps"] % 4
+    details = {
+        "model": base,
+        "animation": None if still else base,
+        "loop": clip["loop"],
+        "times": clip["times"],
+        "clips": [clip],
+        "files": files,
+        "rows": [{"row": 0, "name": VIEW_NAMES[camera["kind"]][turn],
+                  "camera": camera["kind"], "rotation_steps": turn}],
+    }
+    if "normal" in files:
+        details["normal_space"] = normal_space
+    return details
+
+
 def assemble_sprite_sheet(frames, grid_settings, fps):
     """Lay RGBA frames out left to right in equal cells; return PNG bytes and sidecar data.
 
@@ -53,10 +95,18 @@ def assemble_sprite_sheet(frames, grid_settings, fps):
             dst = (row + offset_y) * sheet_width * 4 + (frame_index * cell_width + offset_x) * 4
             sheet[dst:dst + width * 4] = pixels[src:src + width * 4]
     sidecar = {
+        "format": 2,
+        "generator": "voxelsplat-blender",
         "frame_count": len(frames),
+        "image_size": [sheet_width, cell_height],
         "frame_size": [cell_width, cell_height],
         "origin": [origin_x, origin_y],
+        "columns": len(frames),
+        "margin": 0,
+        "spacing": 0,
+        "frames": [{"x": index * cell_width, "y": 0} for index in range(len(frames))],
         "fps": fps,
+        "scale": 1,
         "grid": dict(grid_settings),
         "frame_offsets": offsets,
     }

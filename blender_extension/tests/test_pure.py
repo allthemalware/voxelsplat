@@ -11,7 +11,7 @@ from voxelsplat.contract import (
     ASCII_RAMPS, ascii_ramp_problem, BUILTIN_ROLES, build_contract, palette_from_entries, stable_id, triangle_role_fields, unknown_roles,
     validate_contract,
 )
-from voxelsplat.sprite import assemble_sprite_sheet
+from voxelsplat.sprite import assemble_sprite_sheet, sheet_details
 
 
 class ContractTests(unittest.TestCase):
@@ -107,6 +107,9 @@ class SpriteTests(unittest.TestCase):
         self.assertEqual(sidecar["origin"], [1, 2])
         self.assertEqual(sidecar["frame_offsets"], [{"x": 1, "y": 1}, {"x": 0, "y": 0}])
         self.assertEqual(json.loads(json.dumps(sidecar))["fps"], 24)
+        self.assertEqual(sidecar["format"], 2)
+        self.assertEqual(sidecar["frames"], [{"x": 0, "y": 0}, {"x": 2, "y": 0}])
+        self.assertEqual(sidecar["image_size"], [4, 2])
         rows = zlib.decompress(_png_chunk(png, b"IDAT"))
         stride = 1 + 4 * 4
         pixel = lambda x, y: tuple(rows[y * stride + 1 + x * 4:y * stride + 5 + x * 4])
@@ -114,6 +117,24 @@ class SpriteTests(unittest.TestCase):
         self.assertEqual(pixel(1, 1), red)
         self.assertEqual(pixel(0, 1)[3], 0)
         self.assertEqual([pixel(2, 0), pixel(3, 0), pixel(2, 1), pixel(3, 1)], [green, blue, blue, green])
+
+
+class SheetDetailsTests(unittest.TestCase):
+    def test_names_the_clip_the_view_and_the_images(self):
+        details = sheet_details("door", 3, 12.0, {"kind": "iso", "rotation_steps": 5},
+                                (("normal", "normal"), ("part_id", "id")), "screen")
+        self.assertEqual(details["clips"], [{"name": "door", "first": 0, "frame_count": 3, "fps": 12.0,
+                                             "loop": True, "times": [0.0, 0.083333, 0.166667]}])
+        self.assertEqual(details["rows"], [{"row": 0, "name": "iso_back_right", "camera": "iso", "rotation_steps": 1}])
+        self.assertEqual(details["files"], {"color": "door.png", "normal": "door_normal.png", "part_id": "door_id.png"})
+        self.assertEqual(details["normal_space"], "screen")
+
+    def test_one_frame_is_a_still(self):
+        details = sheet_details("door", 1, 24, {"kind": "side", "rotation_steps": 0})
+        self.assertIsNone(details["animation"])
+        self.assertEqual((details["clips"][0]["name"], details["clips"][0]["loop"]), ("still", False))
+        self.assertEqual(details["rows"][0]["name"], "right")
+        self.assertNotIn("normal_space", details)
 
 
 def _png_chunk(png, kind):

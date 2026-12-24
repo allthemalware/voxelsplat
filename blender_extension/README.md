@@ -68,7 +68,8 @@ blender --background --factory-startup --python-exit-code 1 --python blender_ext
    Sheet** to render the scene's inclusive start-to-end frame range and write a
    matching `.json` sidecar.
 
-The sidecar stores the frame count, the cell size (`frame_size`), the scene
+The sidecar has the fields of [docs/sheet.md](https://github.com/allthemalware/voxelsplat/blob/main/docs/sheet.md),
+with the file's name as the name of the clip. It stores the frame count, the cell size (`frame_size`), the scene
 origin's pixel position inside every cell (`origin`), FPS, grid settings, and
 where each frame's image sits in its cell (`frame_offsets`). Frames are aligned
 on the scene origin, so parts that do not move stay still from frame to frame,

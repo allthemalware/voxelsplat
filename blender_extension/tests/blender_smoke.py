@@ -278,6 +278,10 @@ def check_pass_export(scene, folder):
         for suffix in ("normal", "depth", "id", "emission"):
             assert png_size(folder / f"passes_{suffix}.png") == png_size(sheet), suffix
         assert not (folder / "passes_depth.json").exists(), "the colour sheet's sidecar serves every pass"
+        described = json.loads((folder / "passes.json").read_text(encoding="utf-8"))
+        assert described["format"] == 2 and described["clips"][0]["name"] == "passes", described
+        for file in described["files"].values():
+            assert (folder / file).exists(), file
 
         # The depth sheet is the frames rendered over the union of their depth ranges.
         native = voxelsplat.ui.load_native()
