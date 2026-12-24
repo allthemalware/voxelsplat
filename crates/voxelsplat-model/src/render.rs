@@ -11,14 +11,16 @@ use voxelsplat_core::{
     png_io,
     render::{
         DepthRange, Frame, Image, Passes, depth_range, part_bounds, place_points, render_frame,
-        render_passes_with_depth,
+        render_passes_with_depth, render_shadow,
     },
     scene::{VoxelScene, build_voxel_scene_using},
     voxelize::{DEFAULT_MAX_CELLS, Voxelization, voxelize},
 };
 
 use crate::error::ModelError;
-use crate::frames::{MeshSource, Run, STILL, part_box, sample_run, view_settings};
+use crate::frames::{
+    MeshSource, Run, STILL, part_box, part_casts_shadow, sample_run, view_settings,
+};
 use crate::model::{Model, stable_id};
 use crate::settings::{ModelSettings, pass_suffix};
 
@@ -27,7 +29,8 @@ pub type Rgba = Image;
 
 /// The sheets of one clip, or of all clips with `sheet.together`: `images` holds
 /// `"color"` and each requested pass by name (`normal`, `depth`, `part_id`, `emission`,
-/// `specular`); `sidecar` describes the layout.
+/// `specular`, `shadow`, `roles`); `sidecar` describes the layout. See
+/// `docs/shadow-roles.md` for the last two.
 #[derive(Debug, Clone)]
 pub struct ClipSheets {
     /// The clip's name; empty when the sheets hold every clip.
@@ -251,7 +254,8 @@ fn render_sheets(
         let (c, v, f) = jobs[j];
         (&clips[c].scenes[f], &view_render[c][v])
     };
-    let (colour, extra): (Vec<Frame>, Vec<Passes>) = if passes.is_empty() {
+    let sprite_passes = passes.iter().any(|p| *p != "shadow");
+    let (mut colour, mut extra): (Vec<Frame>, Vec<Passes>) = if !sprite_passes {
         let frames = parallel_map(jobs.len(), threads, |j| {
             let (scene, render) = scene_of(j);
             render_frame(scene, render).map_err(render_err)
@@ -276,6 +280,22 @@ fn render_sheets(
             .collect();
         (colour, all)
     };
+
+    // The shadows, and the cells grown to hold them with the sprite around their common
+    // origin. Without a shadow pass nothing is touched.
+    let mut shadows: Vec<Frame> = Vec::new();
+    if passes.contains(&"shadow") {
+        let casts: Vec<bool> = model
+            .parts
+            .iter()
+            .map(|p| part_casts_shadow(p, settings))
+            .collect();
+        shadows = parallel_map(jobs.len(), threads, |j| {
+            let (scene, render) = scene_of(j);
+            render_shadow(scene, render, settings.shadow.to, &casts).map_err(render_err)
+        })?;
+        grow_cells(&mut colour, &mut extra, &mut shadows);
+    }
 
     let pack = |frames: &[Frame]| {
         pack_lines(frames, &lines, &settings.sheet, settings.scale).map_err(render_err)
@@ -330,23 +350,40 @@ fn render_sheets(
         Vec::new()
     };
     let tracks = Tracks { points, boxes };
-    let sidecar = sidecar(model, settings, clips, &sheet, &base, &passes, &tracks);
+    let mut sidecar = sidecar(model, settings, clips, &sheet, &base, &passes, &tracks);
+    let numbers = role_numbers(clips);
+    if passes.contains(&"roles") {
+        let palette = &view_render[0][0].palette;
+        sidecar["roles"] = numbers
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let [r, g, b] = voxelsplat_core::palette::lookup(name, palette);
+                json!({"number": i + 1, "name": name, "color": format!("#{r:02x}{g:02x}{b:02x}")})
+            })
+            .collect();
+    }
     let mut images = BTreeMap::new();
     images.insert("color".to_owned(), sheet.image);
     for pass in &passes {
-        let frames: Vec<Frame> = extra
-            .iter()
-            .map(|p| Frame {
-                image: match *pass {
-                    "normal" => p.normal.clone(),
-                    "depth" => p.depth.clone(),
-                    "part_id" => p.part_id.clone(),
-                    "specular" => p.specular.clone(),
-                    _ => p.emission.clone(),
-                },
-                origin: p.origin,
-            })
-            .collect();
+        let frames: Vec<Frame> = if *pass == "shadow" {
+            shadows.clone()
+        } else {
+            extra
+                .iter()
+                .map(|p| Frame {
+                    image: match *pass {
+                        "normal" => p.normal.clone(),
+                        "depth" => p.depth.clone(),
+                        "part_id" => p.part_id.clone(),
+                        "specular" => p.specular.clone(),
+                        "roles" => renumbered(&p.roles, &p.role_names, &numbers),
+                        _ => p.emission.clone(),
+                    },
+                    origin: p.origin,
+                })
+                .collect()
+        };
         images.insert((*pass).to_owned(), pack(&frames)?.image);
     }
 
@@ -361,6 +398,116 @@ fn render_sheets(
         images,
         sidecar,
     })
+}
+
+/// The roles of the model's parts, by name; a role's number in the sheets is its place
+/// here plus 1, so it is the same in every sheet and frame.
+fn role_numbers(clips: &[Voxelized]) -> Vec<String> {
+    let mut names: Vec<String> = clips
+        .iter()
+        .flat_map(|clip| &clip.run.roles.parts)
+        .flat_map(|part| std::iter::once(&part.role).chain(&part.table))
+        .cloned()
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// `roles` with the red of every pixel changed from its place among `names` (plus 1) to
+/// its number among `numbers`.
+fn renumbered(roles: &Image, names: &[String], numbers: &[String]) -> Image {
+    let map: Vec<u8> = names
+        .iter()
+        .map(|name| {
+            let place = numbers.binary_search(name).unwrap_or(0);
+            (place + 1).min(255) as u8
+        })
+        .collect();
+    let mut out = roles.clone();
+    for pixel in out.rgba.chunks_exact_mut(4) {
+        // An empty pixel has no number, so it stays as it is.
+        let place = usize::from(pixel[0]).checked_sub(1);
+        if let Some(&number) = place.and_then(|i| map.get(i)) {
+            pixel[0] = number;
+        }
+    }
+    out
+}
+
+fn has_ink(image: &Image) -> bool {
+    image.rgba.chunks_exact(4).any(|p| p[3] > 0)
+}
+
+/// Puts `frame` on a transparent canvas of `size` with its origin at `before`.
+fn on_canvas(frame: &Frame, before: [i32; 2], size: [u32; 2]) -> Frame {
+    let image = &frame.image;
+    let mut canvas = Image::new(size[0], size[1]);
+    let dx = (before[0] - frame.origin[0]) as usize;
+    let dy = (before[1] - frame.origin[1]) as usize;
+    let row = image.width as usize * 4;
+    for y in 0..image.height as usize {
+        let from = y * row;
+        let to = ((y + dy) * size[0] as usize + dx) * 4;
+        canvas.rgba[to..to + row].copy_from_slice(&image.rgba[from..from + row]);
+    }
+    Frame {
+        image: canvas,
+        origin: before,
+    }
+}
+
+/// Makes every image of frame `i` as large as the sprite and the shadow of that frame
+/// around their common origin, so that the sheets pack alike and `frame_offsets` hold for
+/// all of them.
+fn grow_cells(colour: &mut [Frame], extra: &mut [Passes], shadows: &mut [Frame]) {
+    for (i, shadow) in shadows.iter_mut().enumerate() {
+        let sprite = &colour[i];
+        let mut before = sprite.origin;
+        let mut after = [
+            sprite.image.width as i32 - sprite.origin[0],
+            sprite.image.height as i32 - sprite.origin[1],
+        ];
+        if has_ink(&shadow.image) {
+            for k in 0..2 {
+                let size = [shadow.image.width, shadow.image.height][k] as i32;
+                before[k] = before[k].max(shadow.origin[k]);
+                after[k] = after[k].max(size - shadow.origin[k]);
+            }
+        }
+        let size = [0, 1].map(|k| (before[k] + after[k]) as u32);
+        if has_ink(&shadow.image) {
+            *shadow = on_canvas(shadow, before, size);
+        } else {
+            *shadow = Frame {
+                image: Image::new(size[0], size[1]),
+                origin: before,
+            };
+        }
+        colour[i] = on_canvas(&colour[i], before, size);
+        if let Some(p) = extra.get_mut(i) {
+            for image in [
+                &mut p.color,
+                &mut p.normal,
+                &mut p.depth,
+                &mut p.part_id,
+                &mut p.emission,
+                &mut p.specular,
+                &mut p.roles,
+            ] {
+                let moved = on_canvas(
+                    &Frame {
+                        image: std::mem::replace(image, Image::new(1, 1)),
+                        origin: p.origin,
+                    },
+                    before,
+                    size,
+                );
+                *image = moved.image;
+            }
+            p.origin = before;
+        }
+    }
 }
 
 /// Points and boxes of every frame of the sheet, in pixels from the scene origin before

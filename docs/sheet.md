@@ -12,7 +12,7 @@ All numbers are pixels of the written image, after `scale`.
 | `format` (2) | 2 |
 | `generator` | The program that wrote it |
 | `model`, `animation` | The model's name and the clip's, `null` for a still or a sheet with several clips |
-| `files` | The images by kind: `color`, and `normal`, `depth`, `part_id`, `emission`, `specular` if rendered. All share one layout |
+| `files` | The images by kind: `color`, and `normal`, `depth`, `part_id`, `emission`, `specular`, `shadow`, `roles` if rendered. All share one layout |
 | `normal_space` | `world` or `screen`: the axes of the `normal` image. Only there if there is a `normal` file. Engines can light a sprite with it only in `screen` space |
 | `image_size` | `[width, height]` of every image |
 | `frame_size` | `[width, height]` of one cell. All cells of a sheet are the same size |
@@ -24,8 +24,9 @@ All numbers are pixels of the written image, after `scale`.
 | `frames` (2) | `{"x", "y"}` of every cell's top left corner, see below for the order |
 | `rows` | One entry per view: `row`, `name` (2), `camera`, `rotation_steps`, and `turn` for 4, 8 or 16 directions |
 | `frame_count`, `fps`, `loop`, `times` | Those of the first clip |
-| `frame_offsets` | Per frame, how far into its cell the drawn image starts |
+| `frame_offsets` | Per frame, how far into its cell the drawn image starts, its shadow included if there is a `shadow` file |
 | `points`, `boxes` | Where named points and hit boxes are in every frame, if asked for; see [game-data.md](game-data.md) |
+| `roles` | What the numbers in the `roles` image mean; see [shadow-roles.md](shadow-roles.md) |
 | `scale`, `size_tiles`, `grid` | How it was rendered |
 
 ## Clips and the order of frames

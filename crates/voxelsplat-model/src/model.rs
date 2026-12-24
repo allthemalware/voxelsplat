@@ -22,6 +22,8 @@ pub(crate) struct Node {
     pub scale: [f64; 3],
     pub weights: Vec<f64>,
     pub strike: bool,
+    /// Whether the node's extras say it throws a shadow.
+    pub shadow: Option<bool>,
     /// The point named in the node's extras.
     pub point: Option<String>,
     /// The hit box named in the node's extras; empty for none.
@@ -79,6 +81,8 @@ pub(crate) struct PartDef {
     pub skinned: bool,
     pub morphing: bool,
     pub strike: bool,
+    /// Whether the nodes' extras say the part throws a shadow; false if any node says so.
+    pub shadow: Option<bool>,
     /// The hit box the nodes' extras name for the part; empty for none.
     pub box_name: Option<String>,
     pub prims: Vec<PrimRef>,
@@ -197,6 +201,25 @@ impl Model {
                     .and_then(|v| v.get("strike"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let shadow = match def
+                    .extras
+                    .as_ref()
+                    .and_then(|e| e.get("voxelsplat"))
+                    .and_then(|v| v.get("shadow"))
+                {
+                    None => None,
+                    Some(serde_json::Value::Bool(b)) => Some(*b),
+                    Some(other) => {
+                        warnings.push(format!(
+                            "node {}: voxelsplat.shadow must be true or false, not {}",
+                            def.name
+                                .as_deref()
+                                .map_or_else(|| "(unnamed)".to_owned(), |n| format!("{n:?}")),
+                            value_kind(other)
+                        ));
+                        None
+                    }
+                };
                 let (point, box_name) = game_names(
                     def.name.as_deref(),
                     def.extras.as_ref().and_then(|e| e.get("voxelsplat")),
@@ -213,6 +236,7 @@ impl Model {
                     scale: s,
                     weights: def.weights.clone().unwrap_or_default(),
                     strike,
+                    shadow,
                     point,
                     box_name,
                 }
@@ -617,6 +641,7 @@ impl Model {
                 .filter_map(|&m| self.nodes[m].name.clone())
                 .collect();
             let strike = members.iter().any(|&m| self.nodes[m].strike);
+            let shadow = members.iter().filter_map(|&m| self.nodes[m].shadow).min();
             let box_name = members.iter().find_map(|&m| self.nodes[m].box_name.clone());
             parts.push(PartDef {
                 id,
@@ -626,6 +651,7 @@ impl Model {
                 skinned,
                 morphing,
                 strike,
+                shadow,
                 box_name,
                 prims,
                 vertex_count: offset,

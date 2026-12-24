@@ -617,6 +617,19 @@ pub(crate) fn part_strike(part: &PartDef, settings: &ModelSettings) -> bool {
     by_settings || part.strike
 }
 
+/// A part throws a shadow unless the settings (by part ID or node name) or else the model's
+/// node extras say it does not.
+pub(crate) fn part_casts_shadow(part: &PartDef, settings: &ModelSettings) -> bool {
+    let by_settings = settings
+        .parts
+        .get(&part.id)
+        .into_iter()
+        .chain(part.node_names.iter().filter_map(|n| settings.parts.get(n)))
+        .filter_map(|p| p.shadow)
+        .min();
+    by_settings.or(part.shadow).unwrap_or(true)
+}
+
 /// The render settings of one view: the settings' own, turned to that view, with the
 /// colours of the colour groups added where the settings give none.
 pub(crate) fn view_settings(

@@ -125,6 +125,17 @@ impl Projector {
         }
     }
 
+    /// The directions over the ground, in rotated space, that go right in the picture and
+    /// down it. Unlike [`Projector::towards_viewer`], the second one is down the picture for
+    /// the top camera too, not up out of the ground.
+    pub fn ground_axes(&self) -> [Vec3; 2] {
+        let right = self.screen_axes()[0];
+        match self.kind {
+            CameraKind::Top => [right, [-1.0, 0.0, 0.0]],
+            _ => [right, self.towards_viewer()],
+        }
+    }
+
     /// Larger depth means nearer the camera.
     pub fn depth(&self, p: Vec3) -> f64 {
         let c = self.to_camera();

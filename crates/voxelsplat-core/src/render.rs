@@ -192,6 +192,22 @@ struct Splat {
     part: u32,
     /// Number of the splat's role, in order of first use.
     role: u32,
+    /// How bright the ink is against the role's colour, 128 being equal.
+    brightness: u8,
+}
+
+/// Brightness of a colour, for comparing an ink to its role's colour.
+fn luminance(c: [u8; 3]) -> f64 {
+    0.2126 * f64::from(c[0]) + 0.7152 * f64::from(c[1]) + 0.0722 * f64::from(c[2])
+}
+
+/// `round(128 * luminance(ink) / luminance(base))`, at most 255; 128 for a black base.
+fn brightness_of(ink: [u8; 3], base: [u8; 3]) -> u8 {
+    let reference = luminance(base);
+    if reference <= 0.0 {
+        return 128;
+    }
+    to_u8(128.0 * luminance(ink) / reference)
 }
 
 /// Colour image plus auxiliary passes sharing its dimensions and splat coverage.
@@ -216,6 +232,13 @@ pub struct Passes {
     pub emission: Image,
     /// Specular colour and gloss for a 2D engine's specular slot.
     pub specular: Image,
+    /// Roles: red is the number of the pixel's role (the index in `role_names` plus 1),
+    /// green is `round(128 * luminance(ink) / luminance(role colour))` up to 255, taken
+    /// before the palette; blue 0. Transparent where an outline or a separation line
+    /// covers the sprite, and outside it.
+    pub roles: Image,
+    /// The role of each number in `roles`, in order of first use.
+    pub role_names: Vec<String>,
     /// Where the scene origin lands; see [`Frame::origin`].
     pub origin: [i32; 2],
 }
@@ -392,6 +415,95 @@ pub fn render_frame(scene: &VoxelScene, settings: &RenderSettings) -> Result<Fra
     })
 }
 
+/// The shadow a scene throws on the ground (z = 0 of the scene) as black pixels, the rest
+/// empty. A point at height `z` has its shadow `to[0] * z` to the right in the picture and
+/// `to[1] * z` towards the viewer, which is down the picture (see
+/// [`Projector::ground_axes`]), whichever way the scene is turned.
+///
+/// Every cell of a part with `casts[part index]` (parts it does not list cast) whose centre
+/// is above the ground counts, whichever way its surface faces. Its cube is carried along
+/// the light onto the ground and the splats whose centres lie inside it are filled, so
+/// cubes that touch leave no gap. There is no halo and no padding. The origin is that of
+/// [`render_frame`] for the same scene and settings.
+pub fn render_shadow(
+    scene: &VoxelScene,
+    settings: &RenderSettings,
+    to: [f64; 2],
+    casts: &[bool],
+) -> Result<Frame, RenderError> {
+    let projector = Projector::new(settings.camera, settings.tile_px);
+    let [right, down] = projector.ground_axes();
+    let slant = [0, 1].map(|k| to[0] * right[k] + to[1] * down[k]);
+    // Linear: the point goes along the light to the ground, then to the screen.
+    let to_screen = |v: Vec3| {
+        let v = projector.rotate(v);
+        projector.project([v[0] + v[2] * slant[0], v[1] + v[2] * slant[1], 0.0])
+    };
+    let s = i64::from(settings.splat_px);
+    let size = f64::from(scene.grid.voxel_size);
+    let origin = scene.grid.origin.map(f64::from);
+    let mut found: Vec<(i64, i64)> = Vec::new();
+    for (index, part) in scene.parts.iter().enumerate() {
+        if !casts.get(index).copied().unwrap_or(true) {
+            continue;
+        }
+        let cube = Cube::new(to_screen, &part.world, size, s as f64, &part.id)?;
+        let mut mine: Vec<(i64, i64)> = Vec::new();
+        for cell in &part.cells {
+            let local = [
+                origin[0] + (f64::from(cell.coord.x) + 0.5) * size,
+                origin[1] + (f64::from(cell.coord.y) + 0.5) * size,
+                origin[2] + (f64::from(cell.coord.z) + 0.5) * size,
+            ];
+            let centre = part.world.point(local);
+            if centre[2].is_nan() || centre[2] <= 0.0 {
+                continue;
+            }
+            let (sx, sy) = to_screen(centre);
+            if !(sx.abs() <= MAX_SCREEN_EXTENT && sy.abs() <= MAX_SCREEN_EXTENT) {
+                return Err(RenderError::PartTooFar {
+                    part_id: part.id.clone(),
+                });
+            }
+            mine.extend(cube.reach((sx / s as f64, sy / s as f64)));
+        }
+        mine.sort_unstable_by_key(|&(x, y)| (y, x));
+        mine.dedup();
+        found.extend(mine);
+    }
+    found.sort_unstable_by_key(|&(x, y)| (y, x));
+    found.dedup();
+    let (Some(min_x), Some(max_x), Some(min_y), Some(max_y)) = (
+        found.iter().map(|p| p.0).min(),
+        found.iter().map(|p| p.0).max(),
+        found.iter().map(|p| p.1).min(),
+        found.iter().map(|p| p.1).max(),
+    ) else {
+        return Ok(Frame {
+            image: Image::new(1, 1),
+            origin: [0, 0],
+        });
+    };
+    let (width, height) = ((max_x - min_x + 1) * s, (max_y - min_y + 1) * s);
+    check_size(width as u64, height as u64)?;
+    let mut image = Image::new(width as u32, height as u32);
+    for &(kx, ky) in &found {
+        image.fill_rect(
+            (kx - min_x) * s,
+            (ky - min_y) * s,
+            s as u32,
+            s as u32,
+            [0; 3],
+        );
+    }
+    // A splat sits at `k * s - s / 2` in screen space, as in `gather`.
+    let at = |k: i64| s / 2 - k * s;
+    Ok(Frame {
+        image,
+        origin: [at(min_x) as i32, at(min_y) as i32],
+    })
+}
+
 /// Camera depth range that the depth pass maps to grey 1 (`far`) through 255 (`near`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DepthRange {
@@ -414,7 +526,7 @@ pub fn depth_range(
     scene: &VoxelScene,
     settings: &RenderSettings,
 ) -> Result<Option<DepthRange>, RenderError> {
-    Ok(range_of(&gather(scene, settings)?))
+    Ok(range_of(&gather(scene, settings)?.parts))
 }
 
 /// Where scene points land in a render, as `[x, y, z]` in pixels from the scene origin:
@@ -444,7 +556,7 @@ pub fn part_bounds(
 ) -> Result<Vec<Option<[i64; 4]>>, RenderError> {
     let s = i64::from(settings.splat_px);
     let mut bounds = vec![None; scene.parts.len()];
-    for (_, index, splats) in gather(scene, settings)? {
+    for (_, index, splats) in gather(scene, settings)?.parts {
         let mut found: Option<[i64; 4]> = None;
         for sp in &splats {
             let [x0, y0, x1, y1] = found.unwrap_or([sp.x, sp.y, sp.x + s, sp.y + s]);
@@ -483,7 +595,7 @@ pub fn render_passes_with_depth(
     settings: &RenderSettings,
     depth: Option<DepthRange>,
 ) -> Result<Passes, RenderError> {
-    let parts = gather(scene, settings)?;
+    let Gathered { parts, names } = gather(scene, settings)?;
     let depth_range = depth.or_else(|| range_of(&parts));
     // How far apart in depth two touching surfaces can seem: a cell, or a splat where
     // splats are larger than cells. An iso tile is 1/sqrt(2) as wide as its diamond.
@@ -493,7 +605,7 @@ pub fn render_passes_with_depth(
             _ => 1.0,
         };
     let touch = f64::from(scene.grid.voxel_size).max(f64::from(settings.splat_px) / tile);
-    raster(&parts, settings, depth_range, touch)
+    raster(&parts, names, settings, depth_range, touch)
 }
 
 /// The fleck a cell takes and the roles whose colours replace its light and dark shades.
@@ -565,8 +677,9 @@ const SAMPLE_X: f64 = 1.0 / 65_536.0;
 const SAMPLE_Y: f64 = 5.0 / 524_288.0;
 
 impl Cube {
+    /// `to_screen` maps a vector of the scene's space to pixels; it must be linear.
     fn new(
-        projector: &Projector,
+        to_screen: impl Fn(Vec3) -> (f64, f64),
         world: &crate::linalg::Mat4,
         voxel_size: f64,
         splat_px: f64,
@@ -582,7 +695,7 @@ impl Cube {
                 m[4] * d[0] + m[5] * d[1] + m[6] * d[2],
                 m[8] * d[0] + m[9] * d[1] + m[10] * d[2],
             ];
-            let (x, y) = projector.project(projector.rotate(linear));
+            let (x, y) = to_screen(linear);
             (x / splat_px, y / splat_px)
         };
         let edges = [edge(0), edge(1), edge(2)];
@@ -638,10 +751,7 @@ impl Cube {
 
 /// Projects, shades and orders the visible splats: parts back to front, each part's
 /// splats back to front. Entries are (part depth, part index, splats).
-fn gather(
-    scene: &VoxelScene,
-    settings: &RenderSettings,
-) -> Result<Vec<(f64, usize, Vec<Splat>)>, RenderError> {
+fn gather(scene: &VoxelScene, settings: &RenderSettings) -> Result<Gathered, RenderError> {
     let projector = Projector::new(settings.camera, settings.tile_px);
     let s = i64::from(settings.splat_px);
     let size = f64::from(scene.grid.voxel_size);
@@ -669,7 +779,7 @@ fn gather(
         let mut centroid = [0.0; 3];
         let cube = if cover {
             Some(Cube::new(
-                &projector,
+                |v| projector.project(projector.rotate(v)),
                 &part.world,
                 size,
                 s as f64,
@@ -809,6 +919,7 @@ fn gather(
             };
             let next_role = role_numbers.len() as u32;
             let role_number = *role_numbers.entry(role).or_insert(next_role);
+            let brightness = brightness_of(ink, base);
             let encode = |v: f64| to_u8((v * 0.5 + 0.5) * 255.0);
             let splat = |kx: i64, ky: i64| Splat {
                 normal: match settings.normal_space {
@@ -830,6 +941,7 @@ fn gather(
                 halo,
                 part: index as u32,
                 role: role_number,
+                brightness,
             };
             match reach {
                 Some(reach) => {
@@ -856,13 +968,31 @@ fn gather(
         parts.push((part_depth, index, splats));
     }
     parts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    Ok(parts)
+    let mut names = vec![String::new(); role_numbers.len()];
+    for (name, number) in role_numbers {
+        names[number as usize] = name.to_owned();
+    }
+    Ok(Gathered { parts, names })
+}
+
+/// The visible splats of a scene and the roles their numbers stand for.
+struct Gathered {
+    /// (part depth, part index, splats), back to front.
+    parts: Vec<(f64, usize, Vec<Splat>)>,
+    /// The role of each splat role number, in order of first use.
+    names: Vec<String>,
 }
 
 /// Colours the ink pixels that lie within `px` pixels (a square reach) of a visible
 /// pixel of another section that is farther from the camera, so overlapping sections
 /// read apart. `section` is `u32::MAX` where there is no ink.
-fn draw_separation(image: &mut Image, section: &[u32], depth: &[f64], px: u32, color: [u8; 3]) {
+fn draw_separation(
+    (image, roles): (&mut Image, &mut Image),
+    section: &[u32],
+    depth: &[f64],
+    px: u32,
+    color: [u8; 3],
+) {
     let (width, height) = (image.width as i64, image.height as i64);
     let reach = i64::from(px);
     let mut marked = Vec::new();
@@ -886,11 +1016,13 @@ fn draw_separation(image: &mut Image, section: &[u32], depth: &[f64], px: u32, c
     }
     for i in marked {
         image.rgba[i * 4..i * 4 + 3].copy_from_slice(&color);
+        roles.rgba[i * 4..i * 4 + 4].fill(0);
     }
 }
 
 fn raster(
     parts: &[(f64, usize, Vec<Splat>)],
+    role_names: Vec<String>,
     settings: &RenderSettings,
     depth_range: Option<DepthRange>,
     touch: f64,
@@ -915,7 +1047,9 @@ fn raster(
             depth: blank.clone(),
             part_id: blank.clone(),
             emission: blank.clone(),
-            specular: blank,
+            specular: blank.clone(),
+            roles: blank,
+            role_names,
             origin: [0, 0],
         });
     }
@@ -929,6 +1063,7 @@ fn raster(
     let mut part_id = Image::new(width, height);
     let mut emission = Image::new(width, height);
     let mut specular = Image::new(width, height);
+    let mut roles = Image::new(width, height);
     // Which section and how deep each ink pixel is, for separation lines.
     let separation = settings.separation.as_ref();
     let pixels = width as usize * height as usize;
@@ -962,6 +1097,7 @@ fn raster(
             depth.fill_rect(x, y, w, w, [grey; 3]);
             emission.fill_rect(x, y, w, w, sp.emission);
             specular.fill_rect_rgba(x, y, w, w, sp.specular);
+            roles.fill_rect(x, y, w, w, [(sp.role + 1).min(255) as u8, sp.brightness, 0]);
             if let Some(separation) = separation {
                 let id = match separation.by {
                     SeparationBy::Part => sp.part,
@@ -1022,6 +1158,7 @@ fn raster(
                     }
                     image.rgba[i * 4..i * 4 + 3].copy_from_slice(&halo);
                     image.rgba[i * 4 + 3] = 255;
+                    roles.rgba[i * 4..i * 4 + 4].fill(0);
                 }
             }
         }
@@ -1029,13 +1166,10 @@ fn raster(
         for (_, index, splats) in parts {
             for sp in splats {
                 if let Some((halo, reach)) = sp.halo {
-                    image.fill_rect(
-                        sp.x + ox - reach,
-                        sp.y + oy - reach,
-                        (s + 2 * reach) as u32,
-                        (s + 2 * reach) as u32,
-                        halo,
-                    );
+                    let side = (s + 2 * reach) as u32;
+                    let (x, y) = (sp.x + ox - reach, sp.y + oy - reach);
+                    image.fill_rect(x, y, side, side, halo);
+                    roles.fill_rect_rgba(x, y, side, side, [0; 4]);
                 }
             }
             for sp in splats {
@@ -1058,7 +1192,7 @@ fn raster(
     }
     if let Some(separation) = separation {
         draw_separation(
-            &mut image,
+            (&mut image, &mut roles),
             &section,
             &section_depth,
             separation.px,
@@ -1082,6 +1216,8 @@ fn raster(
         part_id,
         emission,
         specular,
+        roles,
+        role_names,
         origin: [ox as i32, oy as i32],
     })
 }
@@ -1981,5 +2117,194 @@ mod tests {
         assert_eq!((s.width, s.height), (4, 2));
         assert_eq!(s.pixel(1, 1), [9, 9, 9, 255]);
         assert_eq!(s.pixel(2, 0)[3], 0);
+    }
+
+    /// Left, top, right and bottom of the shadow, in pixels from the scene origin.
+    fn shadow_bounds(frame: &Frame) -> [i32; 4] {
+        let [ox, oy] = frame.origin;
+        [
+            -ox,
+            -oy,
+            frame.image.width as i32 - ox,
+            frame.image.height as i32 - oy,
+        ]
+    }
+
+    fn shadow_settings(kind: CameraKind) -> RenderSettings {
+        let mut settings = RenderSettings {
+            tile_px: 16,
+            splat_px: 1,
+            ..RenderSettings::default()
+        };
+        settings.camera.kind = kind;
+        settings
+    }
+
+    #[test]
+    fn a_shadow_is_black_and_leans_along_the_light_on_a_tilted_camera() {
+        let scene = small_cube(0.0);
+        let mut settings = shadow_settings(CameraKind::Tilt);
+        settings.camera.ground = Some(0.5);
+        let at = |to: [f64; 2]| render_shadow(&scene, &settings, to, &[true]).unwrap();
+        let plain = at([0.0, 0.0]);
+        let [left, top, right, bottom] = shadow_bounds(&plain);
+        // The cube stands on the ground, a tile wide and deep: 16 by 8 pixels.
+        assert_eq!((right - left, bottom - top), (16, 8));
+        assert!(
+            plain
+                .image
+                .rgba
+                .chunks_exact(4)
+                .all(|p| p == [0, 0, 0, 255])
+        );
+        // Its top is a tile up, so it lies `to` away: half a tile right and towards the
+        // viewer, which is down the picture and half as deep.
+        let lean = shadow_bounds(&at([0.5, 0.5]));
+        assert_eq!(lean, [left, top, right + 8, bottom + 4]);
+        // Opposite lights lean the other way.
+        let back = shadow_bounds(&at([-0.5, -0.5]));
+        assert_eq!(back, [left - 8, top - 4, right, bottom]);
+        // A part left out casts nothing.
+        let none = render_shadow(&scene, &settings, [0.5, 0.5], &[false]).unwrap();
+        assert!(none.image.rgba.chunks_exact(4).all(|p| p[3] == 0));
+    }
+
+    #[test]
+    fn a_shadow_on_an_iso_camera_moves_along_the_diamond() {
+        let scene = small_cube(0.0);
+        let settings = shadow_settings(CameraKind::Iso);
+        let at =
+            |to: [f64; 2]| shadow_bounds(&render_shadow(&scene, &settings, to, &[true]).unwrap());
+        let plain = at([0.0, 0.0]);
+        let moved = at([1.0, 0.0]);
+        // One tile to the right across the picture is 16 / sqrt 2 pixels.
+        let across = 16.0 / 2.0_f64.sqrt();
+        assert_eq!(
+            (moved[0], moved[1], moved[3]),
+            (plain[0], plain[1], plain[3])
+        );
+        assert!((f64::from(moved[2] - plain[2]) - across).abs() <= 1.0);
+    }
+
+    #[test]
+    fn nothing_below_the_ground_casts_a_shadow() {
+        let settings = shadow_settings(CameraKind::Top);
+        let low = small_cube(1.0);
+        let frame = render_shadow(&low, &settings, [0.5, 0.0], &[true]).unwrap();
+        assert!(frame.image.rgba.chunks_exact(4).all(|p| p[3] == 0));
+        let up = render_shadow(&small_cube(0.0), &settings, [0.5, 0.0], &[true]).unwrap();
+        assert!(up.image.rgba.chunks_exact(4).any(|p| p[3] == 255));
+    }
+
+    /// A cube a hair smaller than a tile, `drop` tiles lower, so that its cells (half a
+    /// tile) are two to a side and none spill over the edge.
+    fn small_cube(drop: f32) -> VoxelScene {
+        let mut scene = cube_scene();
+        for (i, p) in scene.parts[0].mesh.positions.iter_mut().enumerate() {
+            *p = *p * 0.98 + 0.01 - if i % 3 == 2 { drop } else { 0.0 };
+        }
+        build_voxel_scene(&scene).unwrap()
+    }
+
+    fn outlined(sort: SortMode) -> RenderSettings {
+        RenderSettings {
+            outline: Some([1, 2, 3]),
+            sort,
+            ..RenderSettings::default()
+        }
+    }
+
+    #[test]
+    fn roles_are_empty_under_outlines_in_both_sort_modes() {
+        let scene = build_voxel_scene(&cube_scene()).unwrap();
+        for sort in [SortMode::Part, SortMode::Splat] {
+            let p = render_passes(&scene, &outlined(sort)).unwrap();
+            assert_eq!(p.role_names, ["ash"]);
+            let mut outline = 0;
+            let mut ink = 0;
+            for (c, r) in p
+                .color
+                .rgba
+                .chunks_exact(4)
+                .zip(p.roles.rgba.chunks_exact(4))
+            {
+                if c[3] == 0 {
+                    assert_eq!(r[3], 0);
+                } else if c[..3] == [1, 2, 3] {
+                    outline += 1;
+                    assert_eq!(r, [0, 0, 0, 0]);
+                } else {
+                    ink += 1;
+                    assert_eq!((r[0], r[2], r[3]), (1, 0, 255));
+                }
+            }
+            assert!(outline > 0 && ink > 0);
+        }
+    }
+
+    #[test]
+    fn separation_lines_have_no_role() {
+        let scene = two_cubes(0.5);
+        let settings = RenderSettings {
+            outline: None,
+            separation: Some(Separation {
+                px: 1,
+                color: [4, 5, 6],
+                ..Separation::default()
+            }),
+            ..RenderSettings::default()
+        };
+        let p = render_passes(&scene, &settings).unwrap();
+        let lines = p
+            .color
+            .rgba
+            .chunks_exact(4)
+            .zip(p.roles.rgba.chunks_exact(4))
+            .filter(|(c, _)| c[..3] == [4, 5, 6] && c[3] > 0)
+            .inspect(|(_, r)| assert_eq!(r[3], 0))
+            .count();
+        assert!(lines > 0);
+    }
+
+    #[test]
+    fn a_role_pixel_under_lighting_tells_how_bright_it_is() {
+        let scene = build_voxel_scene(&cube_scene()).unwrap();
+        let settings = RenderSettings {
+            outline: None,
+            lighting: Some(Lighting {
+                lights: vec![Light::Sun {
+                    direction: [0.0, 0.0, -1.0],
+                    color: [1.0; 3],
+                    strength: std::f64::consts::PI,
+                }],
+                ambient: [0.2; 3],
+                steps: 0,
+            }),
+            ..RenderSettings::default()
+        };
+        let p = render_passes(&scene, &settings).unwrap();
+        let base = crate::palette::lookup("ash", &settings.palette);
+        let mut greens = std::collections::BTreeSet::new();
+        for (c, r) in p
+            .color
+            .rgba
+            .chunks_exact(4)
+            .zip(p.roles.rgba.chunks_exact(4))
+        {
+            if c[3] == 0 {
+                continue;
+            }
+            // Nothing quantizes the colour, so the pixel is the ink itself.
+            let expected = (128.0 * luminance([c[0], c[1], c[2]]) / luminance(base)).round();
+            assert_eq!(f64::from(r[1]), expected.min(255.0));
+            greens.insert(r[1]);
+        }
+        assert!(greens.len() > 1, "{greens:?}");
+    }
+
+    #[test]
+    fn a_black_role_colour_has_the_brightness_of_the_colour_itself() {
+        assert_eq!(brightness_of([200, 100, 50], [0, 0, 0]), 128);
+        assert_eq!(brightness_of([255; 3], [1, 1, 1]), 255);
     }
 }

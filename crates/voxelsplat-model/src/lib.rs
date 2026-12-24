@@ -32,5 +32,5 @@ pub use render::{ClipSheets, Rgba, base_name, encode_png, frame_scenes, render_m
 pub use roles::{BUILTIN_ROLES, builtin_role, colour_role};
 pub use settings::{
     ClipSettings, Facing, FitBy, ModelSettings, PASS_NAMES, PartSettings, PointSettings,
-    RoleSettings, pass_suffix,
+    RoleSettings, ShadowSettings, pass_suffix,
 };

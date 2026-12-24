@@ -88,7 +88,7 @@ model has none:
 Positions count from the top left corner of the sheet's cell, as the sidecar's `origin` does.
 
 `images` holds `color` and each requested pass (`normal`, `depth`, `part_id`, `emission`,
-`specular`) as `Image.FORMAT_RGBA8` without mipmaps. A sheet has `columns` frames per row and
+`specular`, `shadow`, `roles`; see [shadow-roles.md](shadow-roles.md)) as `Image.FORMAT_RGBA8` without mipmaps. A sheet has `columns` frames per row and
 one row per entry of `views`; with the sidecar's `frame_size`, the sheet is
 `columns * frame_size.x` by `rows.size() * frame_size.y` pixels. `base` is the file name stem
 (`<model>_<clip>`); a model loaded from bytes has no name, so the stem starts with `_`, and a

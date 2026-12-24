@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use voxelsplat_contract::{RenderSettings, SheetOptions, TopologyMode};
+use voxelsplat_contract::{CameraKind, RenderSettings, SheetOptions, TopologyMode};
 
 use crate::error::ModelError;
 
@@ -74,6 +74,18 @@ pub struct PartSettings {
     /// The hit box the part belongs to; empty for none (see `docs/game-data.md`).
     #[serde(rename = "box", skip_serializing_if = "Option::is_none")]
     pub box_name: Option<String>,
+    /// Whether the part throws a shadow; unset takes the model's choice, else yes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
+}
+
+/// Where the shadow on the ground falls (see `docs/shadow-roles.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShadowSettings {
+    /// Tiles to the right and towards the viewer that the shadow of a point one tile
+    /// above the ground falls.
+    pub to: [f64; 2],
 }
 
 /// A named point that follows a node of the model: the node's name, or the name with an
@@ -193,8 +205,12 @@ pub struct ModelSettings {
     pub directions: u8,
     /// Whole-number enlargement of the written sheets.
     pub scale: u32,
-    /// Extra sheets besides colour: `normal`, `depth`, `part_id`, `emission`, `specular`.
+    /// Extra sheets besides colour: `normal`, `depth`, `part_id`, `emission`, `specular`,
+    /// `shadow`, `roles`.
     pub passes: Vec<String>,
+    /// Where the `shadow` pass throws its shadow.
+    #[serde(skip_serializing_if = "is_default_shadow")]
+    pub shadow: ShadowSettings,
     /// How the frames are laid out in the sheets (see `docs/sheet.md`).
     #[serde(skip_serializing_if = "is_default_sheet")]
     pub sheet: SheetOptions,
@@ -222,6 +238,7 @@ impl Default for ModelSettings {
             directions: 0,
             scale: 1,
             passes: Vec::new(),
+            shadow: ShadowSettings::default(),
             sheet: SheetOptions::default(),
             render: RenderSettings::default(),
         }
@@ -229,7 +246,9 @@ impl Default for ModelSettings {
 }
 
 /// The extra sheets, in file order.
-pub const PASS_NAMES: [&str; 5] = ["normal", "depth", "part_id", "emission", "specular"];
+pub const PASS_NAMES: [&str; 7] = [
+    "normal", "depth", "part_id", "emission", "specular", "shadow", "roles",
+];
 
 /// File name suffix of a sheet kind, as the web page and the CLI name them.
 pub fn pass_suffix(pass: &str) -> &'static str {
@@ -239,6 +258,8 @@ pub fn pass_suffix(pass: &str) -> &'static str {
         "part_id" => "_id",
         "emission" => "_emission",
         "specular" => "_specular",
+        "shadow" => "_shadow",
+        "roles" => "_roles",
         _ => "",
     }
 }
@@ -249,6 +270,10 @@ fn is_zero(value: &u8) -> bool {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_default_shadow(shadow: &ShadowSettings) -> bool {
+    *shadow == ShadowSettings::default()
 }
 
 fn is_default_sheet(sheet: &SheetOptions) -> bool {
@@ -323,6 +348,30 @@ impl ModelSettings {
                     PASS_NAMES.join(", ")
                 )));
             }
+        }
+        if self.passes.iter().any(|p| p == "shadow") {
+            let camera = &self.render.camera;
+            let looks_along = match camera.kind {
+                CameraKind::Front => Some("front camera"),
+                CameraKind::Side => Some("side camera"),
+                CameraKind::Tilt if camera.tilt().0 <= 0.0 => Some("tilt camera with ground 0"),
+                _ => None,
+            };
+            if let Some(camera) = looks_along {
+                return Err(bad(format!(
+                    "the shadow pass needs a camera that looks down at the ground, but the {camera} looks along it"
+                )));
+            }
+        }
+        if self
+            .shadow
+            .to
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 16.0)
+        {
+            return Err(bad(
+                "shadow.to must be two finite numbers between -16 and 16",
+            ));
         }
         for (name, point) in &self.points {
             if name.is_empty() {

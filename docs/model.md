@@ -21,7 +21,7 @@ facing and fit at default settings. The nodes, points, events and boxes are desc
 [game-data.md](game-data.md).
 
 `model` writes, per clip, `<base>.png`, `<base>_<pass>.png` for each requested pass
-(`_normal`, `_depth`, `_id`, `_emission`) and `<base>.json`. `<base>` is
+(`_normal`, `_depth`, `_id`, `_emission`, `_shadow`, `_roles`) and `<base>.json`. `<base>` is
 `<model>_<clip>` (names reduced to letters, digits, `_` and `-`), or `<model>_still`
 for a model without animation. `--scenes` also writes each frame's scene file to
 `<dir>/<base>/view<row>/frame<NNN>.json`; `voxelsplat-cli sheet` renders them again.
@@ -52,7 +52,8 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
   "views": [0, 1, 2, 3],
   "directions": 0,
   "scale": 1,
-  "passes": ["normal", "depth", "part_id", "emission"],
+  "passes": ["normal", "depth", "part_id", "emission", "shadow", "roles"],
+  "shadow": {"to": [0.5, 0]},
   "render": {}
 }
 ```
@@ -78,7 +79,10 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
      it.
 - `parts`: by node name (or part ID). `strike` marks an impact part. Node extras
   `{"voxelsplat": {"strike": true}}` do the same from the model file. `box` names the hit
-  box the part belongs to (see `boxes`); an empty name leaves it in none.
+  box the part belongs to (see `boxes`); an empty name leaves it in none. `shadow: false`
+  keeps the part out of the shadow pass (`true`, the default, lets it cast one); node extras
+  `{"voxelsplat": {"shadow": false}}` do the same, and the settings win. See
+  [shadow-roles.md](shadow-roles.md).
 - `points`: named places that follow a node, written to the sheet's JSON file for every
   frame. A name maps to a node name, or to `{"node": ..., "offset": [x, y, z]}` with the
   offset in the node's own axes and units; `null` takes away a point the model names. A node
@@ -106,8 +110,16 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
   `extrude`, `power_of_two` and `together`. Left out, it is one row per view with a column
   per frame, as before. With `together`, all clips share one sheet named after the model.
   [sheet.md](sheet.md) describes these settings and the JSON file.
-- `passes`: extra sheets, among `normal`, `depth`, `part_id`, `emission`, `specular`. Depth is
-  normalized over every frame and view together.
+- `passes`: extra sheets, among `normal`, `depth`, `part_id`, `emission`, `specular`,
+  `shadow`, `roles`. Depth is normalized over every frame and view together. `shadow` is
+  the shadow on the ground and `roles` says which role every pixel has and how bright it
+  is; both are described in [shadow-roles.md](shadow-roles.md). Their files end in
+  `_shadow` and `_roles`, and the cells of every image grow to hold the sprite and its shadow.
+- `shadow`: `{"to": [x, y]}`, where the shadow of a point one tile above the ground falls,
+  in tiles to the right and towards the viewer (down the picture, for the `top` camera).
+  Each number is finite and at most 16 either way; the default is `[0, 0]`, straight down.
+  Left out when unset. The `shadow` pass needs a camera that looks down at the ground, so
+  it is an error with the `front` or `side` camera, or with `tilt` and `ground` 0.
 - `render`: the contract's `RenderSettings` (tile size, outline, palette, lighting,
   ASCII, speckle and so on), copied into every frame scene. `camera.rotation_steps` is set
   per view.
@@ -138,6 +150,9 @@ Export glTF (binary) with animation enabled.
   settings. Other materials are grouped by colour.
 - Put `{"voxelsplat": {"strike": true}}` in an object's custom properties; the exporter
   writes custom properties to node extras (enable "Custom Properties").
+- Put `{"voxelsplat": {"shadow": false}}` on an object that should cast no shadow, such as
+  a glow or a flag. A value that is not true or false is skipped with a warning. See
+  [shadow-roles.md](shadow-roles.md).
 - Name a point with `{"voxelsplat": {"point": "hand"}}` on the object it follows (`true`
   names it like the object), a hit box for a part with `{"voxelsplat": {"box": "shield"}}`,
   and moments of a clip with `{"voxelsplat": {"events": {"release": 0.42}}}` on the
