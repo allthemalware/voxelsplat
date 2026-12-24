@@ -112,7 +112,7 @@ fn view_name(camera: &str, step: u32, of: u32) -> String {
         _ => &[],
     };
     let place = u64::from(step) * names.len() as u64;
-    if of > 0 && !names.is_empty() && place.is_multiple_of(u64::from(of)) {
+    if of > 0 && !names.is_empty() && place % u64::from(of) == 0 {
         return names[(place / u64::from(of)) as usize % names.len()].to_owned();
     }
     format!("{camera}_{step}_of_{of}")
