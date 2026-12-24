@@ -74,4 +74,4 @@ An entry is `[x, y, width, height]` from the cell's top left corner, or `null` i
 ```
 
 A part belongs to one box only. With an empty name it belongs to none. In the model it is the custom property `{"voxelsplat": {"box": "shield"}}`.
-A skinned character is usually one part, so it has one box.
+A skinned character is usually one part, so it has one box. The boxes count all parts, also those in [layers](layers.md).

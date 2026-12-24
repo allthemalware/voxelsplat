@@ -25,6 +25,8 @@ facing and fit at default settings. The nodes, points, events and boxes are desc
 `<model>_<clip>` (names reduced to letters, digits, `_` and `-`), or `<model>_still`
 for a model without animation. `--scenes` also writes each frame's scene file to
 `<dir>/<base>/view<row>/frame<NNN>.json`; `voxelsplat-cli sheet` renders them again.
+For every [layer](layers.md) there is also `<base>_<layer>.png` and `<base>_<layer><pass suffix>.png`,
+for example `mage_Walk_weapon_normal.png`.
 
 Output is byte-identical on every platform and at any thread count.
 
@@ -44,7 +46,7 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
     "colour_count": 8,
     "colours": ["bone", "rust"]
   },
-  "parts": {"Blade": {"strike": true}, "Shield": {"box": "shield"}},
+  "parts": {"Blade": {"strike": true}, "Shield": {"box": "shield", "layer": "shield"}},
   "points": {"muzzle": {"node": "Staff", "offset": [0, 1.2, 0]}, "hand": "Hand"},
   "boxes": true,
   "clips": [{"name": "fire", "fps": 12, "loop": false, "in_place": false, "max_frames": 240,
@@ -132,6 +134,10 @@ skinned to one skeleton (grouped by its top joint). Rigid parts are voxelized on
 moved by their transform, so their speckle stays put. Skinned and morphing parts are
 posed on the CPU each frame and voxelized in scene space.
 
+Nodes in different [layers](layers.md) stay separate parts, also where they would be grouped otherwise. `"layer": "weapon"` in a
+part's settings gives it images of its own, drawn over the sheet; the name has letters, digits
+and `-`, is none of the pass names, and does not work with `render.ascii`.
+
 ## glTF support
 
 GLB; `.gltf` with external or data-URI buffers; PNG and JPEG base colour textures
@@ -157,6 +163,8 @@ Export glTF (binary) with animation enabled.
   names it like the object), a hit box for a part with `{"voxelsplat": {"box": "shield"}}`,
   and moments of a clip with `{"voxelsplat": {"events": {"release": 0.42}}}` on the
   action's animation. The settings win over the model. See [game-data.md](game-data.md).
+- Put `{"voxelsplat": {"layer": "weapon"}}` on an object that should get images of its own;
+  a name that is not allowed is skipped with a warning. See [layers.md](layers.md).
 - Blender is Z-up with the front along -Y; the glTF exporter's "+Y Up" option converts it
   so a model facing -Y in Blender faces +Z in glTF, the default `facing`. If a model
   turns out sideways in the sheet, set `facing`.
@@ -172,6 +180,7 @@ let sheets: Vec<ClipSheets> = render_model(&model, &settings, 0)?; // images, si
 let scenes = frame_scenes(&model, &settings, "fire", 0)?;          // contract scenes of one view
 ```
 
-`ClipSheets { clip, base, images, sidecar }` holds the images by `"color"` and pass name
-as the core's `Image` (RGBA); `files()` encodes them as PNG with the sidecar. The crate
+`ClipSheets { clip, base, images, layers, sidecar }` holds the images by `"color"` and pass name
+as the core's `Image` (RGBA), and those of each [layer](layers.md) by layer and pass name;
+`files()` encodes them as PNG with the sidecar. The crate
 does no file access: external buffers and images come from the `resolve` callback.

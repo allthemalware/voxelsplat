@@ -77,6 +77,10 @@ pub struct PartSettings {
     /// Whether the part throws a shadow; unset takes the model's choice, else yes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<bool>,
+    /// The layer whose images the part is drawn in; empty for none, which also takes the
+    /// part out of the layer the model gives it (see `docs/layers.md`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
 }
 
 /// Where the shadow on the ground falls (see `docs/shadow-roles.md`).
@@ -264,6 +268,23 @@ pub fn pass_suffix(pass: &str) -> &'static str {
     }
 }
 
+/// Why `name` cannot be the name of a layer, or `None` when it can. A name is made of ASCII
+/// letters, digits and `-`, and is neither the name of a pass nor the ending of a pass's
+/// file, so that no layer's file can be taken for another image.
+pub(crate) fn layer_name_problem(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("is empty");
+    }
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Some("may only hold letters, digits and -");
+    }
+    let taken = name == "color"
+        || PASS_NAMES
+            .iter()
+            .any(|pass| name == *pass || name == pass_suffix(pass).trim_start_matches('_'));
+    taken.then_some("is the name of a pass or the ending of its file")
+}
+
 fn is_zero(value: &u8) -> bool {
     *value == 0
 }
@@ -372,6 +393,19 @@ impl ModelSettings {
             return Err(bad(
                 "shadow.to must be two finite numbers between -16 and 16",
             ));
+        }
+        for (part, settings) in &self.parts {
+            let Some(layer) = settings.layer.as_deref().filter(|l| !l.is_empty()) else {
+                continue;
+            };
+            if let Some(problem) = layer_name_problem(layer) {
+                return Err(bad(format!("parts.{part}: layer {layer:?} {problem}")));
+            }
+            if self.render.ascii.is_some() {
+                return Err(bad(format!(
+                    "parts.{part}: layer {layer:?} does not work with render.ascii"
+                )));
+            }
         }
         for (name, point) in &self.points {
             if name.is_empty() {

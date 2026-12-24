@@ -28,6 +28,8 @@ pub(crate) struct Node {
     pub point: Option<String>,
     /// The hit box named in the node's extras; empty for none.
     pub box_name: Option<String>,
+    /// The layer named in the node's extras.
+    pub layer: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +87,8 @@ pub(crate) struct PartDef {
     pub shadow: Option<bool>,
     /// The hit box the nodes' extras name for the part; empty for none.
     pub box_name: Option<String>,
+    /// The layer the nodes' extras name for the part.
+    pub layer: Option<String>,
     pub prims: Vec<PrimRef>,
     pub vertex_count: usize,
     /// Vertex indices into the part's concatenated vertex list, three per triangle.
@@ -225,6 +229,11 @@ impl Model {
                     def.extras.as_ref().and_then(|e| e.get("voxelsplat")),
                     &mut warnings,
                 );
+                let layer = layer_name(
+                    def.name.as_deref(),
+                    def.extras.as_ref().and_then(|e| e.get("voxelsplat")),
+                    &mut warnings,
+                );
                 Node {
                     name: def.name.clone(),
                     parent: None,
@@ -239,6 +248,7 @@ impl Model {
                     shadow,
                     point,
                     box_name,
+                    layer,
                 }
             })
             .collect();
@@ -494,9 +504,38 @@ impl Model {
             points,
             warnings,
         };
-        model.group_parts();
+        model.group_parts(&|node| node.layer.clone());
         model.colour_triangles();
         Ok(model)
+    }
+
+    /// The model with its parts gathered anew for the layers the settings give to nodes by
+    /// name, so that nodes in different layers are different parts even where they sit at
+    /// the same place. `None` when that changes no part.
+    pub(crate) fn split_by_layer(
+        &self,
+        settings: &crate::settings::ModelSettings,
+    ) -> Option<Model> {
+        if settings.parts.values().all(|p| p.layer.is_none()) {
+            return None;
+        }
+        let mut split = self.clone();
+        split.group_parts(&|node| {
+            let own = node.name.as_ref().and_then(|n| settings.parts.get(n));
+            match own.and_then(|p| p.layer.clone()) {
+                Some(layer) => Some(layer).filter(|l| !l.is_empty()),
+                None => node.layer.clone(),
+            }
+        });
+        let nodes = |model: &Model| -> Vec<Vec<usize>> {
+            let of = |part: &PartDef| part.prims.iter().map(|p| p.node).collect();
+            model.parts.iter().map(of).collect()
+        };
+        if nodes(&split) == nodes(self) {
+            return None;
+        }
+        split.colour_triangles();
+        Some(split)
     }
 
     fn is_joint(&self) -> Vec<bool> {
@@ -509,8 +548,8 @@ impl Model {
         joint
     }
 
-    /// Gathers meshes into parts, in scene order.
-    fn group_parts(&mut self) {
+    /// Gathers meshes into parts, in scene order. Nodes of different layers stay apart.
+    fn group_parts(&mut self, layer_of: &dyn Fn(&Node) -> Option<String>) {
         let animated: BTreeSet<usize> = self
             .clips
             .iter()
@@ -530,7 +569,7 @@ impl Model {
         }
 
         let mut groups: Vec<(bool, Vec<usize>)> = Vec::new();
-        let mut by_key: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut by_key: BTreeMap<(Key, Option<String>), usize> = BTreeMap::new();
         for &n in &self.order {
             let node = &self.nodes[n];
             let Some(mesh_index) = node.mesh else {
@@ -572,6 +611,7 @@ impl Model {
             } else {
                 Key::Own(n)
             };
+            let key = (key, layer_of(node));
             match by_key.get(&key) {
                 Some(&g) => groups[g].1.push(n),
                 None => {
@@ -643,6 +683,7 @@ impl Model {
             let strike = members.iter().any(|&m| self.nodes[m].strike);
             let shadow = members.iter().filter_map(|&m| self.nodes[m].shadow).min();
             let box_name = members.iter().find_map(|&m| self.nodes[m].box_name.clone());
+            let layer = members.iter().find_map(|&m| self.nodes[m].layer.clone());
             parts.push(PartDef {
                 id,
                 node_name: self.nodes[first].name.clone().unwrap_or_default(),
@@ -653,6 +694,7 @@ impl Model {
                 strike,
                 shadow,
                 box_name,
+                layer,
                 prims,
                 vertex_count: offset,
                 triangles,
@@ -976,6 +1018,36 @@ fn game_names(
         }
     };
     (point, box_name)
+}
+
+/// The layer a node's `voxelsplat` extras name. A value that is not a usable name is left
+/// out with a warning.
+fn layer_name(
+    node: Option<&str>,
+    extras: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    use serde_json::Value;
+    let label = node.map_or_else(|| "(unnamed)".to_owned(), |n| format!("{n:?}"));
+    match extras.and_then(|e| e.get("layer"))? {
+        Value::String(name) if name.is_empty() => None,
+        Value::String(name) => match crate::settings::layer_name_problem(name) {
+            None => Some(name.clone()),
+            Some(problem) => {
+                warnings.push(format!(
+                    "node {label}: voxelsplat.layer {name:?} {problem}, so it is left out"
+                ));
+                None
+            }
+        },
+        other => {
+            warnings.push(format!(
+                "node {label}: voxelsplat.layer must be text, not {}",
+                value_kind(other)
+            ));
+            None
+        }
+    }
 }
 
 /// The events an animation's `voxelsplat` extras name, in seconds. Values of another kind

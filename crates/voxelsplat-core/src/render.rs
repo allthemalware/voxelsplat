@@ -597,15 +597,74 @@ pub fn render_passes_with_depth(
 ) -> Result<Passes, RenderError> {
     let Gathered { parts, names } = gather(scene, settings)?;
     let depth_range = depth.or_else(|| range_of(&parts));
-    // How far apart in depth two touching surfaces can seem: a cell, or a splat where
-    // splats are larger than cells. An iso tile is 1/sqrt(2) as wide as its diamond.
+    let touch = touch_of(scene, settings);
+    Ok(raster(&parts, names, settings, (depth_range, touch), None, false)?.0)
+}
+
+/// How far apart in depth two touching surfaces can seem: a cell, or a splat where
+/// splats are larger than cells. An iso tile is 1/sqrt(2) as wide as its diamond.
+fn touch_of(scene: &VoxelScene, settings: &RenderSettings) -> f64 {
     let tile = f64::from(settings.tile_px)
         * match settings.camera.kind {
             CameraKind::Iso => std::f64::consts::FRAC_1_SQRT_2,
             _ => 1.0,
         };
-    let touch = f64::from(scene.grid.voxel_size).max(f64::from(settings.splat_px) / tile);
-    raster(&parts, names, settings, depth_range, touch)
+    f64::from(scene.grid.voxel_size).max(f64::from(settings.splat_px) / tile)
+}
+
+/// The part index that [`Drawn::last`] holds for a pixel no part drew.
+pub const NO_PART: u32 = u32::MAX;
+
+/// A render and, for each pixel of its colour image, the part that drew it last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drawn {
+    pub passes: Passes,
+    /// Row by row, the index of the part whose ink or outline was drawn last on the pixel,
+    /// or [`NO_PART`]. Separation lines and the palette lock recolour pixels without
+    /// changing it.
+    pub last: Vec<u32>,
+}
+
+/// The splats of a scene, worked out once so that sets of its parts can be drawn from them.
+/// A set keeps the role numbers and the depth range of the whole scene, whichever parts it
+/// leaves out.
+pub struct Splats {
+    gathered: Gathered,
+    touch: f64,
+}
+
+/// Works out the splats of every part of `scene`.
+pub fn gather_splats(scene: &VoxelScene, settings: &RenderSettings) -> Result<Splats, RenderError> {
+    Ok(Splats {
+        gathered: gather(scene, settings)?,
+        touch: touch_of(scene, settings),
+    })
+}
+
+impl Splats {
+    /// Depth range of all the splats; `None` when there are none.
+    pub fn depth_range(&self) -> Option<DepthRange> {
+        range_of(&self.gathered.parts)
+    }
+
+    /// Draws the parts that `only` marks (by part index; a missing entry is false), or all
+    /// of them. `settings` are those the splats were worked out with.
+    pub fn draw(
+        &self,
+        settings: &RenderSettings,
+        depth: Option<DepthRange>,
+        only: Option<&[bool]>,
+    ) -> Result<Drawn, RenderError> {
+        let (passes, last) = raster(
+            &self.gathered.parts,
+            self.gathered.names.clone(),
+            settings,
+            (depth.or_else(|| self.depth_range()), self.touch),
+            only,
+            true,
+        )?;
+        Ok(Drawn { passes, last })
+    }
 }
 
 /// The fleck a cell takes and the roles whose colours replace its light and dark shades.
@@ -1024,13 +1083,15 @@ fn raster(
     parts: &[(f64, usize, Vec<Splat>)],
     role_names: Vec<String>,
     settings: &RenderSettings,
-    depth_range: Option<DepthRange>,
-    touch: f64,
-) -> Result<Passes, RenderError> {
+    (depth_range, touch): (Option<DepthRange>, f64),
+    only: Option<&[bool]>,
+    track: bool,
+) -> Result<(Passes, Vec<u32>), RenderError> {
     let s = i64::from(settings.splat_px);
+    let used = |index: usize| only.is_none_or(|only| only.get(index).copied().unwrap_or(false));
     let mut min = [i64::MAX; 2];
     let mut max = [i64::MIN; 2];
-    for (_, _, splats) in parts {
+    for (_, _, splats) in parts.iter().filter(|(_, index, _)| used(*index)) {
         for sp in splats {
             let halo_pad = sp.halo.map_or(0, |(_, reach)| reach);
             min[0] = min[0].min(sp.x - halo_pad);
@@ -1041,7 +1102,7 @@ fn raster(
     }
     if min[0] == i64::MAX {
         let blank = Image::new(1, 1);
-        return Ok(Passes {
+        let passes = Passes {
             color: blank.clone(),
             normal: blank.clone(),
             depth: blank.clone(),
@@ -1051,7 +1112,8 @@ fn raster(
             roles: blank,
             role_names,
             origin: [0, 0],
-        });
+        };
+        return Ok((passes, if track { vec![NO_PART] } else { Vec::new() }));
     }
     let pad = i64::from(settings.padding_px);
     let (width, height) = (max[0] - min[0] + 2 * pad, max[1] - min[1] + 2 * pad);
@@ -1069,6 +1131,8 @@ fn raster(
     let pixels = width as usize * height as usize;
     let mut section = vec![u32::MAX; if separation.is_some() { pixels } else { 0 }];
     let mut section_depth = vec![0.0f64; section.len()];
+    // The part that drew each pixel last, when asked for.
+    let mut last = vec![NO_PART; if track { pixels } else { 0 }];
     let DepthRange { far, near } = depth_range.unwrap_or(DepthRange {
         far: 0.0,
         near: 0.0,
@@ -1086,9 +1150,18 @@ fn raster(
         (1.0 + t * 254.0 + 0.5).floor().clamp(1.0, 255.0) as u8
     };
 
+    // Records `part` as the last to draw the square at (x, y) with the given side.
+    let mark = |last: &mut [u32], x: i64, y: i64, side: i64, part: u32| {
+        for py in y.max(0)..(y + side).min(i64::from(height)) {
+            for px in x.max(0)..(x + side).min(i64::from(width)) {
+                last[py as usize * width as usize + px as usize] = part;
+            }
+        }
+    };
+
     // Draws one splat's ink into every pass.
     macro_rules! draw_ink {
-        ($sp:expr, $index:expr) => {{
+        ($sp:expr) => {{
             let sp: &Splat = $sp;
             image.fill_rect(sp.x + ox, sp.y + oy, s as u32, s as u32, sp.color);
             let (x, y, w) = (sp.x + ox, sp.y + oy, s as u32);
@@ -1111,8 +1184,11 @@ fn raster(
                     }
                 }
             }
-            let id = *$index as u32 + 1;
+            let id = sp.part + 1;
             part_id.fill_rect(x, y, w, w, [(id & 255) as u8, ((id >> 8) & 255) as u8, 0]);
+            if track {
+                mark(&mut last, x, y, w as i64, sp.part);
+            }
         }};
     }
 
@@ -1121,6 +1197,7 @@ fn raster(
         // the order they have inside their part.
         let mut order: Vec<(&usize, &Splat)> = parts
             .iter()
+            .filter(|(_, index, _)| used(*index))
             .flat_map(|(_, index, splats)| splats.iter().map(move |sp| (index, sp)))
             .collect();
         order.sort_by(|a, b| a.1.depth.total_cmp(&b.1.depth).then(a.0.cmp(b.0)));
@@ -1128,7 +1205,7 @@ fn raster(
         let mut owner = vec![u32::MAX; pixels];
         let mut owner_depth = vec![0.0f64; pixels];
         for &(index, sp) in &order {
-            draw_ink!(sp, index);
+            draw_ink!(sp);
             let (x, y) = (sp.x + ox, sp.y + oy);
             for py in y.max(0)..(y + s).min(i64::from(height)) {
                 for px in x.max(0)..(x + s).min(i64::from(width)) {
@@ -1159,21 +1236,27 @@ fn raster(
                     image.rgba[i * 4..i * 4 + 3].copy_from_slice(&halo);
                     image.rgba[i * 4 + 3] = 255;
                     roles.rgba[i * 4..i * 4 + 4].fill(0);
+                    if track {
+                        last[i] = sp.part;
+                    }
                 }
             }
         }
     } else {
-        for (_, index, splats) in parts {
+        for (_, _, splats) in parts.iter().filter(|(_, index, _)| used(*index)) {
             for sp in splats {
                 if let Some((halo, reach)) = sp.halo {
                     let side = (s + 2 * reach) as u32;
                     let (x, y) = (sp.x + ox - reach, sp.y + oy - reach);
                     image.fill_rect(x, y, side, side, halo);
                     roles.fill_rect_rgba(x, y, side, side, [0; 4]);
+                    if track {
+                        mark(&mut last, x, y, i64::from(side), sp.part);
+                    }
                 }
             }
             for sp in splats {
-                draw_ink!(sp, index);
+                draw_ink!(sp);
             }
         }
     }
@@ -1209,7 +1292,7 @@ fn raster(
     }
     // The scene origin projects to unpadded screen position (0, 0). Splats lie within
     // MAX_SCREEN_EXTENT of it and padding is capped, so the offsets fit in i32.
-    Ok(Passes {
+    let passes = Passes {
         color: image,
         normal,
         depth,
@@ -1219,7 +1302,8 @@ fn raster(
         roles,
         role_names,
         origin: [ox as i32, oy as i32],
-    })
+    };
+    Ok((passes, last))
 }
 
 #[cfg(test)]
@@ -2300,6 +2384,52 @@ mod tests {
             greens.insert(r[1]);
         }
         assert!(greens.len() > 1, "{greens:?}");
+    }
+
+    #[test]
+    fn the_part_that_drew_a_pixel_last_includes_outlines_in_both_sort_modes() {
+        // Fine cells and far enough apart in depth for an outline to cross the other cube.
+        let mut scene = v15(cube_scene());
+        scene.grid.voxel_size = 0.125;
+        let mut other = scene.parts[0].clone();
+        other.id = "near".to_owned();
+        other.transform[3] = 1.0;
+        scene.parts.push(other);
+        let scene = build_voxel_scene(&scene).unwrap();
+        for sort in [SortMode::Part, SortMode::Splat] {
+            let settings = outlined(sort);
+            let splats = gather_splats(&scene, &settings).unwrap();
+            let drawn = splats.draw(&settings, None, None).unwrap();
+            let p = &drawn.passes;
+            assert_eq!(drawn.last.len(), (p.color.width * p.color.height) as usize);
+            let pixels = p
+                .color
+                .rgba
+                .chunks_exact(4)
+                .zip(p.part_id.rgba.chunks_exact(4));
+            let (mut over_other, mut inked) = (0, 0);
+            for ((c, id), last) in pixels.zip(&drawn.last) {
+                if c[3] == 0 {
+                    assert_eq!(*last, NO_PART);
+                    continue;
+                }
+                assert!(*last < 2, "{sort:?}");
+                if c[..3] == [1, 2, 3] {
+                    // An outline over the ink of another part, or over nothing.
+                    over_other += u32::from(id[3] == 255 && *last != u32::from(id[0]) - 1);
+                } else {
+                    // Ink is last drawn by the part whose ink it is.
+                    assert_eq!(*last, u32::from(id[0]) - 1, "{sort:?}");
+                    inked += 1;
+                }
+            }
+            assert!(over_other > 0 && inked > 0, "{sort:?} {over_other} {inked}");
+            // A part left out draws nothing, and the parts keep their index and roles.
+            let near = splats.draw(&settings, None, Some(&[false, true])).unwrap();
+            assert!(near.last.iter().all(|&part| part != 0));
+            assert!(near.last.contains(&1));
+            assert_eq!(near.passes.role_names, p.role_names);
+        }
     }
 
     #[test]

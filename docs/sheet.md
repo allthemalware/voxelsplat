@@ -27,6 +27,7 @@ All numbers are pixels of the written image, after `scale`.
 | `frame_offsets` | Per frame, how far into its cell the drawn image starts, its shadow included if there is a `shadow` file |
 | `points`, `boxes` | Where named points and hit boxes are in every frame, if asked for; see [game-data.md](game-data.md) |
 | `roles` | What the numbers in the `roles` image mean; see [shadow-roles.md](shadow-roles.md) |
+| `layers` | The images of parts that have their own, by layer and kind; see [layers.md](layers.md) |
 | `scale`, `size_tiles`, `grid` | How it was rendered |
 
 ## Clips and the order of frames

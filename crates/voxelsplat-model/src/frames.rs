@@ -630,6 +630,19 @@ pub(crate) fn part_casts_shadow(part: &PartDef, settings: &ModelSettings) -> boo
     by_settings.or(part.shadow).unwrap_or(true)
 }
 
+/// The layer a part is drawn in: the settings' choice (by part ID, then node name), else
+/// the model's. `None` for no layer; an empty name in the settings says that too.
+pub(crate) fn part_layer(part: &PartDef, settings: &ModelSettings) -> Option<String> {
+    let chosen = settings
+        .parts
+        .get(&part.id)
+        .into_iter()
+        .chain(part.node_names.iter().filter_map(|n| settings.parts.get(n)))
+        .find_map(|p| p.layer.clone())
+        .or_else(|| part.layer.clone())?;
+    (!chosen.is_empty()).then_some(chosen)
+}
+
 /// The render settings of one view: the settings' own, turned to that view, with the
 /// colours of the colour groups added where the settings give none.
 pub(crate) fn view_settings(
