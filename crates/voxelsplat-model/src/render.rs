@@ -5,9 +5,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
-use voxelsplat_contract::Scene;
+use voxelsplat_contract::{CameraKind, RenderSettings, Scene};
 use voxelsplat_core::{
-    batch::{SpriteSheet, pack_sheet},
+    batch::{SpriteSheet, pack_lines},
     png_io,
     render::{
         DepthRange, Frame, Image, Passes, depth_range, render_frame, render_passes_with_depth,
@@ -24,12 +24,15 @@ use crate::settings::{ModelSettings, pass_suffix};
 /// The pixels of a sheet (the core's image type: straight-alpha RGBA, row-major).
 pub type Rgba = Image;
 
-/// The sheets of one clip: `images` holds `"color"` and each requested pass by name
-/// (`normal`, `depth`, `part_id`, `emission`, `specular`); `sidecar` describes the layout.
+/// The sheets of one clip, or of all clips with `sheet.together`: `images` holds
+/// `"color"` and each requested pass by name (`normal`, `depth`, `part_id`, `emission`,
+/// `specular`); `sidecar` describes the layout.
 #[derive(Debug, Clone)]
 pub struct ClipSheets {
+    /// The clip's name; empty when the sheets hold every clip.
     pub clip: String,
-    /// File name stem, as the web page names them: `<model>_<clip>`.
+    /// File name stem, as the web page names them: `<model>_<clip>`, or `<model>` when
+    /// the sheets hold every clip.
     pub base: String,
     pub images: BTreeMap<String, Rgba>,
     pub sidecar: Value,
@@ -130,34 +133,56 @@ pub fn frame_scenes(
         .collect())
 }
 
-/// Renders every requested clip (see [`ModelSettings::clips`]) to sheets. The same model
-/// and settings give the same bytes whatever `threads` is (0 = available parallelism).
+/// Renders every requested clip (see [`ModelSettings::clips`]) to sheets, one per clip,
+/// or one for all with `sheet.together`. The same model and settings give the same bytes
+/// whatever `threads` is (0 = available parallelism).
 pub fn render_model(
     model: &Model,
     settings: &ModelSettings,
     threads: usize,
 ) -> Result<Vec<ClipSheets>, ModelError> {
     settings.validate()?;
-    clip_names(model, settings)
+    let names = clip_names(model, settings);
+    if settings.sheet.together {
+        let clips = names
+            .iter()
+            .map(|name| voxelize_clip(model, settings, name, threads))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(vec![render_sheets(
+            model,
+            settings,
+            &clips,
+            stable_id(model.name()),
+            threads,
+        )?]);
+    }
+    names
         .iter()
-        .map(|name| render_clip(model, settings, name, threads))
+        .map(|name| {
+            let clip = voxelize_clip(model, settings, name, threads)?;
+            let base = base_name(
+                model.name(),
+                clip.run.clip.map(|c| model.clips[c].name.as_str()),
+            );
+            render_sheets(model, settings, &[clip], base, threads)
+        })
         .collect()
 }
 
-fn render_clip(
+/// A clip posed and voxelized, one scene per frame.
+struct Voxelized {
+    run: Run,
+    scenes: Vec<VoxelScene>,
+}
+
+fn voxelize_clip(
     model: &Model,
     settings: &ModelSettings,
     clip_name: &str,
     threads: usize,
-) -> Result<ClipSheets, ModelError> {
+) -> Result<Voxelized, ModelError> {
     let run = sample_run(model, settings, clip_name)?;
     let frame_count = run.times.len();
-    let views = &settings.views;
-    let view_render: Vec<_> = views
-        .iter()
-        .map(|&v| view_settings(settings, &run.roles, v))
-        .collect();
-    let passes = settings.passes_wanted();
 
     // Rigid meshes voxelize once each; deformed ones every frame.
     let grid = crate::frames::grid_of(settings);
@@ -165,7 +190,7 @@ fn render_clip(
         let mesh = run.mesh_of(run.baked[i].part, &MeshSource::Baked(i), model);
         voxelize(&mesh, &grid, settings.topology, DEFAULT_MAX_CELLS).map_err(render_err)
     })?;
-    let voxel_scenes: Vec<VoxelScene> = parallel_map(frame_count, threads, |f| {
+    let scenes: Vec<VoxelScene> = parallel_map(frame_count, threads, |f| {
         let scene = run.scene(model, settings, f, false);
         let mut voxel_scene =
             build_voxel_scene_using(&scene, |index, part| match &run.frames[f][index].mesh {
@@ -187,34 +212,59 @@ fn render_clip(
         }
         Ok(voxel_scene)
     })?;
+    Ok(Voxelized { run, scenes })
+}
 
-    // Every view of every frame, view-major: one row of the sheet per view.
-    let jobs = views.len() * frame_count;
+/// Renders the views of the clips into one set of sheets. Depth is normalized over every
+/// frame of every clip and view together.
+fn render_sheets(
+    model: &Model,
+    settings: &ModelSettings,
+    clips: &[Voxelized],
+    base: String,
+    threads: usize,
+) -> Result<ClipSheets, ModelError> {
+    let views = &settings.views;
+    let passes = settings.passes_wanted();
+    let view_render: Vec<Vec<RenderSettings>> = clips
+        .iter()
+        .map(|clip| {
+            views
+                .iter()
+                .map(|&v| view_settings(settings, &clip.run.roles, v))
+                .collect()
+        })
+        .collect();
+
+    // Every view of every frame of every clip, clip-major then view-major: each view of
+    // each clip is a line of the sheet.
+    let mut jobs: Vec<(usize, usize, usize)> = Vec::new();
+    let mut lines: Vec<usize> = Vec::new();
+    for (c, clip) in clips.iter().enumerate() {
+        for v in 0..views.len() {
+            lines.push(clip.scenes.len());
+            jobs.extend((0..clip.scenes.len()).map(|f| (c, v, f)));
+        }
+    }
+    let scene_of = |j: usize| {
+        let (c, v, f) = jobs[j];
+        (&clips[c].scenes[f], &view_render[c][v])
+    };
     let (colour, extra): (Vec<Frame>, Vec<Passes>) = if passes.is_empty() {
-        let frames = parallel_map(jobs, threads, |j| {
-            render_frame(
-                &voxel_scenes[j % frame_count],
-                &view_render[j / frame_count],
-            )
-            .map_err(render_err)
+        let frames = parallel_map(jobs.len(), threads, |j| {
+            let (scene, render) = scene_of(j);
+            render_frame(scene, render).map_err(render_err)
         })?;
         (frames, Vec::new())
     } else {
-        let ranges = parallel_map(jobs, threads, |j| {
-            depth_range(
-                &voxel_scenes[j % frame_count],
-                &view_render[j / frame_count],
-            )
-            .map_err(render_err)
+        let ranges = parallel_map(jobs.len(), threads, |j| {
+            let (scene, render) = scene_of(j);
+            depth_range(scene, render).map_err(render_err)
         })?;
         let range = ranges.into_iter().flatten().reduce(DepthRange::union);
-        let all = parallel_map(jobs, threads, |j| {
-            render_passes_with_depth(
-                &voxel_scenes[j % frame_count],
-                &view_render[j / frame_count],
-                range,
-            )
-            .map_err(render_err)
+        let all = parallel_map(jobs.len(), threads, |j| {
+            let (scene, render) = scene_of(j);
+            render_passes_with_depth(scene, render, range).map_err(render_err)
         })?;
         let colour = all
             .iter()
@@ -226,14 +276,13 @@ fn render_clip(
         (colour, all)
     };
 
-    let columns = frame_count as u32;
-    let scale = settings.scale;
-    let sheet = pack_sheet(&colour, columns).map_err(render_err)?;
+    let pack = |frames: &[Frame]| {
+        pack_lines(frames, &lines, &settings.sheet, settings.scale).map_err(render_err)
+    };
+    let sheet = pack(&colour)?;
+    let sidecar = sidecar(model, settings, clips, &sheet, &base, &passes);
     let mut images = BTreeMap::new();
-    images.insert(
-        "color".to_owned(),
-        sheet.image.scaled(scale).map_err(render_err)?,
-    );
+    images.insert("color".to_owned(), sheet.image);
     for pass in &passes {
         let frames: Vec<Frame> = extra
             .iter()
@@ -248,17 +297,16 @@ fn render_clip(
                 origin: p.origin,
             })
             .collect();
-        let packed = pack_sheet(&frames, columns).map_err(render_err)?;
-        images.insert(
-            (*pass).to_owned(),
-            packed.image.scaled(scale).map_err(render_err)?,
-        );
+        images.insert((*pass).to_owned(), pack(&frames)?.image);
     }
 
-    let base = base_name(model.name(), run.clip.map(|c| model.clips[c].name.as_str()));
-    let sidecar = sidecar(model, settings, &run, &sheet, &base, &passes);
+    let clip = if settings.sheet.together {
+        String::new()
+    } else {
+        model_clip_name(model, &clips[0].run)
+    };
     Ok(ClipSheets {
-        clip: model_clip_name(model, &run),
+        clip,
         base,
         images,
         sidecar,
@@ -279,33 +327,96 @@ pub fn base_name(model: &str, clip: Option<&str>) -> String {
     )
 }
 
+/// What a view of a sheet is called in the sidecar (`rows[].name`, see `docs/sheet.md`):
+/// the way the model faces for the steps of `iso` and `tilt` cameras and the quarter
+/// turns of the others, else `<camera>_<step>_of_<count>`. `directions` is 0 when `view`
+/// is a quarter turn.
+pub fn view_name(kind: CameraKind, view: u8, directions: u8) -> String {
+    const ISO: [&str; 8] = [
+        "iso_front_right",
+        "iso_right",
+        "iso_back_right",
+        "iso_back",
+        "iso_back_left",
+        "iso_left",
+        "iso_front_left",
+        "iso_front",
+    ];
+    const TILT: [&str; 8] = [
+        "tilt_down",
+        "tilt_down_right",
+        "tilt_right",
+        "tilt_up_right",
+        "tilt_up",
+        "tilt_up_left",
+        "tilt_left",
+        "tilt_down_left",
+    ];
+    const FRONT: [&str; 4] = ["front", "right", "back", "left"];
+    const SIDE: [&str; 4] = ["right", "back", "left", "front"];
+    const TOP: [&str; 4] = ["top", "top_1", "top_2", "top_3"];
+    let (step, of) = if directions == 0 {
+        (u32::from(view % 4), 4)
+    } else {
+        (u32::from(view), u32::from(directions))
+    };
+    let (kind_name, names): (&str, &[&str]) = match kind {
+        CameraKind::Iso => ("iso", &ISO),
+        CameraKind::Tilt => ("tilt", &TILT),
+        CameraKind::Front => ("front", &FRONT),
+        CameraKind::Side => ("side", &SIDE),
+        CameraKind::Top => ("top", &TOP),
+    };
+    // The step as a position among the named ones, when it falls on one.
+    let count = names.len() as u32;
+    if (step * count) % of == 0 {
+        return names[(step * count / of) as usize].to_owned();
+    }
+    format!("{kind_name}_{step}_of_{of}")
+}
+
 fn round_to(value: f64, digits: f64) -> f64 {
     libm::floor(value * digits + 0.5) / digits
 }
 
-/// The sidecar of a sheet. It keeps the Blender extension's fields (`frame_count`,
-/// `frame_size`, `origin`, `fps`, `grid`, `frame_offsets`) and adds the rows of a sheet
-/// with several views.
+/// The sidecar of a sheet (`docs/sheet.md`). It keeps the Blender extension's fields
+/// (`frame_count`, `frame_size`, `origin`, `fps`, `grid`, `frame_offsets`) as those of the
+/// first clip, and adds the rows of a sheet with several views and the place of every
+/// frame.
 fn sidecar(
     model: &Model,
     settings: &ModelSettings,
-    run: &Run,
+    clips: &[Voxelized],
     sheet: &SpriteSheet,
     base: &str,
     passes: &[&str],
 ) -> Value {
-    let s = settings.scale;
-    let sf = i64::from(s);
+    let run = &clips[0].run;
     let offsets: Vec<Value> = sheet
         .frames
         .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let column = i as u32 % sheet.columns;
-            json!({
-                "x": i64::from(f.x - column * sheet.cell_width) * sf,
-                "y": i64::from(f.y - (i as u32 / sheet.columns) * sheet.cell_height) * sf,
-            })
+        .zip(&sheet.cells)
+        .map(|(f, cell)| json!({"x": f.x - cell[0], "y": f.y - cell[1]}))
+        .collect();
+    let places: Vec<Value> = sheet
+        .cells
+        .iter()
+        .map(|cell| json!({"x": cell[0], "y": cell[1]}))
+        .collect();
+    let mut first = 0;
+    let clip_list: Vec<Value> = clips
+        .iter()
+        .map(|clip| {
+            let entry = json!({
+                "name": model_clip_name(model, &clip.run),
+                "first": first,
+                "frame_count": clip.run.times.len(),
+                "fps": round_to(clip.run.fps, 1e6),
+                "loop": clip.run.clip.is_some() && clip.run.options.looped,
+                "times": clip.run.times.iter().map(|&t| round_to(t, 1e6)).collect::<Vec<_>>(),
+            });
+            first += settings.views.len() * clip.run.times.len();
+            entry
         })
         .collect();
     let mut files = serde_json::Map::new();
@@ -324,6 +435,7 @@ fn sidecar(
             let camera = view_settings(settings, &run.roles, view).camera;
             let mut entry = json!({
                 "row": row,
+                "name": view_name(camera.kind, view, settings.directions),
                 "camera": serde_json::to_value(camera.kind).unwrap(),
                 "rotation_steps": camera.rotation_steps,
             });
@@ -334,19 +446,24 @@ fn sidecar(
         })
         .collect();
     json!({
+        "format": 2,
         "generator": format!("voxelsplat-model {}", env!("CARGO_PKG_VERSION")),
         "model": model.name(),
-        "animation": run.clip.map(|c| model.clips[c].name.clone()),
+        "animation": if clips.len() == 1 { run.clip.map(|c| model.clips[c].name.clone()) } else { None },
         "frame_count": run.times.len(),
-        "frame_size": [i64::from(sheet.cell_width) * sf, i64::from(sheet.cell_height) * sf],
-        "origin": [i64::from(sheet.origin[0]) * sf, i64::from(sheet.origin[1]) * sf],
+        "frame_size": [sheet.cell_width, sheet.cell_height],
+        "origin": sheet.origin,
         "fps": round_to(run.fps, 1e6),
         "loop": run.clip.is_some() && run.options.looped,
         "times": run.times.iter().map(|&t| round_to(t, 1e6)).collect::<Vec<_>>(),
         "columns": sheet.columns,
+        "margin": sheet.margin,
+        "spacing": sheet.spacing,
+        "clips": clip_list,
+        "frames": places,
         "rows": rows,
-        "image_size": [i64::from(sheet.image.width) * sf, i64::from(sheet.image.height) * sf],
-        "scale": s,
+        "image_size": [sheet.image.width, sheet.image.height],
+        "scale": settings.scale,
         "size_tiles": run.fit.size.map(|v| round_to(v, 1e3)),
         "grid": {
             "origin": [0, 0, 0],

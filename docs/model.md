@@ -88,6 +88,10 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
   eight steps of `directions: 8` show a model facing down, down-right, right, up-right, up,
   up-left, left and down-left. A model faces +X in the scene, so step 0 looks at the viewer.
 - `scale`: whole-number enlargement of the written sheets.
+- `sheet`: how the frames are laid out in the image: `max_size`, `cell`, `anchor`, `spacing`,
+  `extrude`, `power_of_two` and `together`. Left out, it is one row per view with a column
+  per frame, as before. With `together`, all clips share one sheet named after the model.
+  [sheet.md](sheet.md) describes these settings and the JSON file.
 - `passes`: extra sheets, among `normal`, `depth`, `part_id`, `emission`, `specular`. Depth is
   normalized over every frame and view together.
 - `render`: the contract's `RenderSettings` (tile size, outline, palette, lighting,

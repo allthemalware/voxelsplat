@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use voxelsplat_contract::RenderSettings;
+use voxelsplat_contract::{RenderSettings, SheetOptions};
 
 use crate::{
     render::{
@@ -94,16 +94,25 @@ pub struct SheetFrame {
     pub height: u32,
 }
 
+/// A packed sheet. Every number and the image are those of the written image, so they
+/// include the scale given to [`pack_lines`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpriteSheet {
     pub image: Image,
     pub cell_width: u32,
     pub cell_height: u32,
+    /// The most cells beside each other.
     pub columns: u32,
     /// Position of the scene origin inside every cell, in pixel edges from the cell's
     /// top-left corner. It may lie outside the cell.
     pub origin: [i32; 2],
     pub frames: Vec<SheetFrame>,
+    /// Top-left corner of each frame's cell, in the order of the frames.
+    pub cells: Vec<[u32; 2]>,
+    /// Pixels between the image's edge and the first cell.
+    pub margin: u32,
+    /// Pixels between two cells.
+    pub spacing: u32,
 }
 
 /// Packs frames into a grid of equal cells, row by row.
@@ -112,10 +121,37 @@ pub struct SpriteSheet {
 /// so parts that do not move stay still from frame to frame. Cells are just large
 /// enough to hold every frame at that alignment.
 pub fn pack_sheet(frames: &[Frame], columns: u32) -> Result<SpriteSheet, RenderError> {
-    let columns = columns.max(1).min(frames.len().max(1) as u32);
-    let rows = (frames.len() as u32).div_ceil(columns).max(1);
+    let columns = (columns.max(1) as usize).min(frames.len().max(1));
+    let lines: Vec<usize> = (0..frames.len())
+        .step_by(columns)
+        .map(|start| (frames.len() - start).min(columns))
+        .collect();
+    pack_lines(frames, &lines, &SheetOptions::default(), 1)
+}
 
-    // Extents of each frame around its origin: left/up of it, right/down of it.
+/// Packs frames into cells of one size, enlarged by `scale`.
+///
+/// `lines` holds the number of frames of each line, in the order of `frames`; every line
+/// starts a new line of cells, and a line wider than the size limit allows goes on in
+/// the next one. Cells are placed as [`pack_sheet`] does, with the options' fixed cell
+/// and anchor, spacing, extruded edges and size limits applied. A frame that does not
+/// fit its cell, or a sheet over the size limit, is an error that says what is needed.
+pub fn pack_lines(
+    frames: &[Frame],
+    lines: &[usize],
+    options: &SheetOptions,
+    scale: u32,
+) -> Result<SpriteSheet, RenderError> {
+    let scale = scale.max(1);
+    let total = lines.iter().fold(0usize, |sum, &n| sum.saturating_add(n));
+    if total != frames.len() {
+        return Err(RenderError::Layout(format!(
+            "the lines hold {total} frames but there are {}",
+            frames.len()
+        )));
+    }
+
+    // Extents of the frames around their origin: left/up of it, right/down of it.
     let before = |axis: usize| frames.iter().map(|f| i64::from(f.origin[axis])).max();
     let after = |axis: usize, size: fn(&Image) -> u32| {
         frames
@@ -123,46 +159,189 @@ pub fn pack_sheet(frames: &[Frame], columns: u32) -> Result<SpriteSheet, RenderE
             .map(|f| i64::from(size(&f.image)) - i64::from(f.origin[axis]))
             .max()
     };
-    let origin_x = before(0).unwrap_or(0);
-    let origin_y = before(1).unwrap_or(0);
-    let cell_w = (origin_x + after(0, |i| i.width).unwrap_or(1)).max(1) as u64;
-    let cell_h = (origin_y + after(1, |i| i.height).unwrap_or(1)).max(1) as u64;
-    let (sheet_w, sheet_h) = (cell_w * u64::from(columns), cell_h * u64::from(rows));
-    check_size(sheet_w, sheet_h)?;
-    let (cell_w, cell_h) = (cell_w as u32, cell_h as u32);
-
-    let mut image = Image::new(sheet_w as u32, sheet_h as u32);
-    let mut placed = Vec::with_capacity(frames.len());
-    for (index, frame) in frames.iter().enumerate() {
-        let col = index as u32 % columns;
-        let row = index as u32 / columns;
-        // Non-negative because origin_x/origin_y are the maxima over all frames.
-        let ox = col * cell_w + (origin_x - i64::from(frame.origin[0])) as u32;
-        let oy = row * cell_h + (origin_y - i64::from(frame.origin[1])) as u32;
-        let src = &frame.image;
-        for y in 0..src.height {
-            let from = (y * src.width) as usize * 4;
-            let to = (((oy + y) * image.width) + ox) as usize * 4;
-            let len = src.width as usize * 4;
-            image.rgba[to..to + len].copy_from_slice(&src.rgba[from..from + len]);
+    let before = [before(0).unwrap_or(0), before(1).unwrap_or(0)];
+    let after = [
+        after(0, |i| i.width).unwrap_or(1),
+        after(1, |i| i.height).unwrap_or(1),
+    ];
+    let (cell, anchor) = match options.cell {
+        None => ([0, 1].map(|a| (before[a] + after[a]).max(1)), before),
+        Some(cell) => {
+            let anchor = options.anchor_in(cell).map(i64::from);
+            let cell = cell.map(i64::from);
+            let fits = (0..2).all(|a| anchor[a] >= before[a] && cell[a] - anchor[a] >= after[a]);
+            if !frames.is_empty() && !fits {
+                return Err(RenderError::Layout(format!(
+                    "a cell of {}x{} with its origin at {},{} is too small for the frames; \
+                     the smallest that fits is {}x{} with its origin at {},{}",
+                    cell[0],
+                    cell[1],
+                    anchor[0],
+                    anchor[1],
+                    before[0] + after[0],
+                    before[1] + after[1],
+                    before[0],
+                    before[1],
+                )));
+            }
+            (cell, anchor)
         }
-        placed.push(SheetFrame {
-            index,
-            x: ox,
-            y: oy,
-            width: src.width,
-            height: src.height,
-        });
+    };
+
+    // The layout in pixels before `scale`.
+    let extrude = u64::from(options.extrude);
+    let margin = extrude;
+    let gap = u64::from(options.spacing) + 2 * extrude;
+    let [cell_w, cell_h] = cell.map(|v| v as u64);
+    let extent = |count: u64, cell: u64| {
+        (2 * margin)
+            .saturating_add(count.saturating_mul(cell))
+            .saturating_add(count.saturating_sub(1).saturating_mul(gap))
+    };
+    // The side of the written image for a laid-out side.
+    let written = |side: u64| {
+        let side = side.saturating_mul(u64::from(scale));
+        if options.power_of_two {
+            side.checked_next_power_of_two().unwrap_or(u64::MAX)
+        } else {
+            side
+        }
+    };
+    let longest = lines.iter().copied().max().unwrap_or(0).max(1) as u64;
+    let columns = match options.max_size {
+        None => longest,
+        Some(max) => (1..=longest)
+            .rev()
+            .find(|&c| written(extent(c, cell_w)) <= u64::from(max))
+            .unwrap_or(1),
+    };
+    let rows = lines
+        .iter()
+        .map(|&n| (n as u64).div_ceil(columns))
+        .sum::<u64>()
+        .max(1);
+    let (laid_w, laid_h) = (extent(columns, cell_w), extent(rows, cell_h));
+    let (sheet_w, sheet_h) = (written(laid_w), written(laid_h));
+    if let Some(max) = options.max_size {
+        if sheet_w > u64::from(max) || sheet_h > u64::from(max) {
+            return Err(RenderError::Layout(format!(
+                "the sheet would be {sheet_w}x{sheet_h} pixels, over the limit of {max}; \
+                 raise sheet.max_size or shrink the cells"
+            )));
+        }
+    }
+    check_size(sheet_w, sheet_h)?;
+
+    // Drawn at the written size when there is no scale to apply afterwards.
+    let (draw_w, draw_h) = if scale == 1 {
+        (sheet_w, sheet_h)
+    } else {
+        (laid_w, laid_h)
+    };
+    let mut image = Image::new(draw_w as u32, draw_h as u32);
+    let mut cells = Vec::with_capacity(frames.len());
+    let mut placed = Vec::with_capacity(frames.len());
+    let mut first_row = 0u64;
+    let mut index = 0;
+    for &count in lines {
+        for n in 0..count as u64 {
+            let cell_x = margin + (n % columns) * (cell_w + gap);
+            let cell_y = margin + (first_row + n / columns) * (cell_h + gap);
+            let frame = &frames[index];
+            // Non-negative: the anchor is at least every frame's origin.
+            let x = cell_x + (anchor[0] - i64::from(frame.origin[0])) as u64;
+            let y = cell_y + (anchor[1] - i64::from(frame.origin[1])) as u64;
+            let src = &frame.image;
+            let len = src.width as usize * 4;
+            for row in 0..src.height as usize {
+                let from = row * len;
+                let to = ((y as usize + row) * image.width as usize + x as usize) * 4;
+                image.rgba[to..to + len].copy_from_slice(&src.rgba[from..from + len]);
+            }
+            if extrude > 0 {
+                extrude_cell(&mut image, [cell_x, cell_y], [cell_w, cell_h], extrude);
+            }
+            cells.push([cell_x as u32, cell_y as u32]);
+            placed.push(SheetFrame {
+                index,
+                x: x as u32,
+                y: y as u32,
+                width: src.width,
+                height: src.height,
+            });
+            index += 1;
+        }
+        first_row += (count as u64).div_ceil(columns);
+    }
+
+    if scale > 1 {
+        image = image.scaled(scale)?;
+        if (u64::from(image.width), u64::from(image.height)) != (sheet_w, sheet_h) {
+            image = padded(&image, sheet_w as u32, sheet_h as u32);
+        }
+    }
+    for frame in &mut placed {
+        frame.x *= scale;
+        frame.y *= scale;
+        frame.width *= scale;
+        frame.height *= scale;
+    }
+    for corner in &mut cells {
+        *corner = corner.map(|v| v * scale);
     }
     Ok(SpriteSheet {
         image,
-        cell_width: cell_w,
-        cell_height: cell_h,
-        columns,
-        // Both fit in i32: frame origins are i32 and the cell stays within MAX_IMAGE_SIDE.
-        origin: [origin_x as i32, origin_y as i32],
+        cell_width: cell_w as u32 * scale,
+        cell_height: cell_h as u32 * scale,
+        columns: columns as u32,
+        // Within i32 for anything check_size lets through, as frame origins are i32.
+        origin: anchor.map(|v| (v * i64::from(scale)) as i32),
         frames: placed,
+        cells,
+        margin: margin as u32 * scale,
+        spacing: gap as u32 * scale,
     })
+}
+
+/// Repeats the outermost pixels of a cell `by` times around it, corners included.
+fn extrude_cell(image: &mut Image, at: [u64; 2], size: [u64; 2], by: u64) {
+    let [x, y, w, h, by] = [at[0], at[1], size[0], size[1], by].map(|v| v as usize);
+    let stride = image.width as usize * 4;
+    for row in y..y + h {
+        let line = row * stride;
+        let left_at = line + x * 4;
+        let right_at = line + (x + w - 1) * 4;
+        let left: [u8; 4] = image.rgba[left_at..left_at + 4].try_into().unwrap();
+        let right: [u8; 4] = image.rgba[right_at..right_at + 4].try_into().unwrap();
+        for k in 1..=by {
+            image.rgba[left_at - k * 4..left_at - k * 4 + 4].copy_from_slice(&left);
+            image.rgba[right_at + k * 4..right_at + k * 4 + 4].copy_from_slice(&right);
+        }
+    }
+    let span = (x - by) * 4..(x + w + by) * 4;
+    for k in 1..=by {
+        let top = y * stride;
+        let bottom = (y + h - 1) * stride;
+        image.rgba.copy_within(
+            top + span.start..top + span.end,
+            top - k * stride + span.start,
+        );
+        image.rgba.copy_within(
+            bottom + span.start..bottom + span.end,
+            bottom + k * stride + span.start,
+        );
+    }
+}
+
+/// The image in the top left corner of a larger, transparent one.
+fn padded(image: &Image, width: u32, height: u32) -> Image {
+    let mut out = Image::new(width, height);
+    let len = image.width as usize * 4;
+    for row in 0..image.height as usize {
+        let to = row * width as usize * 4;
+        out.rgba[to..to + len].copy_from_slice(&image.rgba[row * len..(row + 1) * len]);
+    }
+    out
 }
 
 #[cfg(test)]

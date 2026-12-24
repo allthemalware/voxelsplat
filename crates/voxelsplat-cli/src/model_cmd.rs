@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 
-use voxelsplat_model::{Model, ModelSettings, frame_scenes, render_model};
+use voxelsplat_model::{Model, ModelSettings, frame_scenes, render_model, stable_id};
 
 const USAGE: &str = "  voxelsplat-cli model-info <model.glb|.gltf>
                           (clips, parts, materials and their roles, the default
@@ -11,6 +11,7 @@ const USAGE: &str = "  voxelsplat-cli model-info <model.glb|.gltf>
                           [--scenes <dir>]
                           (poses every requested clip, renders each to sheets and a
                            sidecar in <dir>: <base>.png, <base>_<pass>.png, <base>.json;
+                           the settings' \"sheet\" changes the layout, see docs/sheet.md;
                            --scenes also writes every frame's scene file, one folder
                            per clip and view)";
 
@@ -107,20 +108,36 @@ pub fn run(command: &str, args: &[String]) -> Result<(), String> {
             println!("wrote {}", out_dir.join(&name).display());
         }
         if let Some(scenes) = &opts.scenes {
-            for (row, &view) in settings.views.iter().enumerate() {
-                let folder = Path::new(scenes)
-                    .join(&sheet.base)
-                    .join(format!("view{row}"));
-                fs::create_dir_all(&folder)
-                    .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
-                let list = frame_scenes(&model, &settings, &sheet.clip, view)
-                    .map_err(|e| e.to_string())?;
-                for (frame, scene) in list.iter().enumerate() {
-                    let text = serde_json::to_string(scene).map_err(|e| e.to_string())?;
-                    write(
-                        &folder.join(format!("frame{frame:03}.json")),
-                        text.as_bytes(),
-                    )?;
+            // A sheet of every clip has no clip of its own: each gets a folder in it.
+            let together = settings.sheet.together;
+            let clips: Vec<&str> = if together {
+                sheet.sidecar["clips"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["name"].as_str())
+                    .collect()
+            } else {
+                vec![sheet.clip.as_str()]
+            };
+            for clip in clips {
+                let mut base = Path::new(scenes).join(&sheet.base);
+                if together {
+                    base = base.join(stable_id(clip));
+                }
+                for (row, &view) in settings.views.iter().enumerate() {
+                    let folder = base.join(format!("view{row}"));
+                    fs::create_dir_all(&folder)
+                        .map_err(|e| format!("could not create {}: {e}", folder.display()))?;
+                    let list =
+                        frame_scenes(&model, &settings, clip, view).map_err(|e| e.to_string())?;
+                    for (frame, scene) in list.iter().enumerate() {
+                        let text = serde_json::to_string(scene).map_err(|e| e.to_string())?;
+                        write(
+                            &folder.join(format!("frame{frame:03}.json")),
+                            text.as_bytes(),
+                        )?;
+                    }
                 }
             }
         }

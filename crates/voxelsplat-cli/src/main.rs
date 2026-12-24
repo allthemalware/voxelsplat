@@ -5,9 +5,9 @@ mod match_cmd;
 mod model_cmd;
 
 use serde_json::json;
-use voxelsplat_contract::Scene;
+use voxelsplat_contract::{Scene, SheetOptions};
 use voxelsplat_core::{
-    batch::{pack_sheet, render_frames, render_pass_frames},
+    batch::{pack_lines, render_frames, render_pass_frames},
     png_io,
     render::{Frame, render, render_passes},
     scene::{VoxelScene, build_voxel_scene},
@@ -18,11 +18,19 @@ const USAGE: &str = "usage:
   voxelsplat-cli inspect  <scene.json>
   voxelsplat-cli render   <scene.json> -o <out.png> [--scale N] [--json <meta.json>] [--passes <prefix>]
   voxelsplat-cli sheet    <scene.json>... -o <sheet.png> [--columns N] [--threads N] [--scale N]
-                          [--passes <prefix>]
+                          [--passes <prefix>] [--max-size N] [--cell WxH] [--anchor X,Y]
+                          [--spacing N] [--extrude N] [--power-of-two]
                           (render settings come from the first scene; also writes
                            <sheet>.json with per-frame placement and the scene
                            origin's position in each cell; --passes writes matching
-                           sheets of every pass, with one depth scale for all frames)
+                           sheets of every pass, with one depth scale for all frames;
+                           --columns is the number of frames in a line; --max-size is the
+                           largest width and height of the image, wrapping lines that are
+                           too long; --cell and --anchor fix the size of a cell and where
+                           the scene origin lies in it; --spacing leaves empty pixels
+                           between cells; --extrude repeats the edge pixels of a cell
+                           that many times around it; --power-of-two rounds the image's
+                           sides up; see docs/sheet.md)
   voxelsplat-cli bench    <scene.json> [--iterations N] [--threads N]
   voxelsplat-cli model-info <model.glb|.gltf>
   voxelsplat-cli model    <model.glb|.gltf> --settings <s.json> -o <dir> [--threads N] [--scenes <dir>]
@@ -57,12 +65,26 @@ struct Options {
     columns: Option<u32>,
     threads: Option<usize>,
     iterations: Option<usize>,
+    layout: SheetOptions,
 }
 
 fn number<T: std::str::FromStr>(flag: &str, value: Option<&String>) -> Result<T, String> {
     value
         .and_then(|v| v.parse().ok())
         .ok_or_else(|| format!("{flag} needs a numeric value"))
+}
+
+/// Two numbers joined by `separator`, such as `64x96` or `32,80`.
+fn pair<T: std::str::FromStr>(
+    flag: &str,
+    separator: char,
+    value: Option<&String>,
+) -> Result<[T; 2], String> {
+    let bad = || format!("{flag} needs two numbers joined by {separator:?}");
+    let (a, b) = value
+        .and_then(|v| v.split_once(separator))
+        .ok_or_else(bad)?;
+    Ok([a.parse().map_err(|_| bad())?, b.parse().map_err(|_| bad())?])
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -83,6 +105,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--columns" => o.columns = Some(number("--columns", it.next())?),
             "--threads" => o.threads = Some(number("--threads", it.next())?),
             "--iterations" => o.iterations = Some(number("--iterations", it.next())?),
+            "--max-size" => o.layout.max_size = Some(number("--max-size", it.next())?),
+            "--cell" => o.layout.cell = Some(pair("--cell", 'x', it.next())?),
+            "--anchor" => o.layout.anchor = Some(pair("--anchor", ',', it.next())?),
+            "--spacing" => o.layout.spacing = number("--spacing", it.next())?,
+            "--extrude" => o.layout.extrude = number("--extrude", it.next())?,
+            "--power-of-two" => o.layout.power_of_two = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown argument {flag:?}\n{USAGE}"));
             }
@@ -139,8 +167,17 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         let out = opts.output.ok_or("sheet needs -o <sheet.png>")?;
         let (settings, threads) = (settings.unwrap(), opts.threads.unwrap_or(0));
-        let columns = opts.columns.unwrap_or(scenes.len() as u32);
+        opts.layout.validate()?;
+        // `--columns` frames to a line; the size limit may wrap a line further.
+        let columns = opts.columns.unwrap_or(scenes.len() as u32).max(1) as usize;
+        let lines: Vec<usize> = (0..scenes.len())
+            .step_by(columns)
+            .map(|start| (scenes.len() - start).min(columns))
+            .collect();
         let scale = opts.scale.unwrap_or(1);
+        let pack = |frames: &[Frame]| {
+            pack_lines(frames, &lines, &opts.layout, scale).map_err(|e| e.to_string())
+        };
         let frames = match &opts.passes {
             None => render_frames(&scenes, &settings, threads).map_err(|e| e.to_string())?,
             Some(prefix) => {
@@ -162,8 +199,7 @@ fn run(args: &[String]) -> Result<(), String> {
                             origin: p.origin,
                         })
                         .collect();
-                    let sheet = pack_sheet(&frames, columns).map_err(|e| e.to_string())?;
-                    write_png(&format!("{prefix}_{name}.png"), &sheet.image, scale)?;
+                    write_png(&format!("{prefix}_{name}.png"), &pack(&frames)?.image, 1)?;
                 }
                 passes
                     .into_iter()
@@ -174,18 +210,20 @@ fn run(args: &[String]) -> Result<(), String> {
                     .collect()
             }
         };
-        let sheet = pack_sheet(&frames, columns).map_err(|e| e.to_string())?;
-        write_png(&out, &sheet.image, scale)?;
+        let sheet = pack(&frames)?;
+        write_png(&out, &sheet.image, 1)?;
         let meta = json!({
-            "image": { "width": sheet.image.width * scale, "height": sheet.image.height * scale },
+            "margin": sheet.margin,
+            "spacing": sheet.spacing,
+            "image": { "width": sheet.image.width, "height": sheet.image.height },
             "scale": scale,
-            "cell": { "width": sheet.cell_width * scale, "height": sheet.cell_height * scale },
-            "origin": { "x": sheet.origin[0] * scale as i32, "y": sheet.origin[1] * scale as i32 },
+            "cell": { "width": sheet.cell_width, "height": sheet.cell_height },
+            "origin": { "x": sheet.origin[0], "y": sheet.origin[1] },
             "columns": sheet.columns,
             "frames": sheet.frames.iter().map(|f| json!({
                 "index": f.index, "source": opts.positional[f.index],
-                "x": f.x * scale, "y": f.y * scale,
-                "width": f.width * scale, "height": f.height * scale,
+                "x": f.x, "y": f.y,
+                "width": f.width, "height": f.height,
             })).collect::<Vec<_>>(),
         });
         let sidecar = format!("{}.json", out.strip_suffix(".png").unwrap_or(&out));

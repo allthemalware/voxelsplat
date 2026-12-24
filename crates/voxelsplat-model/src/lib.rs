@@ -28,7 +28,7 @@ pub use match_art::{ArtMatch, MatchOptions, match_art};
 pub use model::{Model, stable_id};
 pub use palette_file::parse_palette;
 pub use profile::{Profile, ProfileModel};
-pub use render::{ClipSheets, Rgba, base_name, encode_png, frame_scenes, render_model};
+pub use render::{ClipSheets, Rgba, base_name, encode_png, frame_scenes, render_model, view_name};
 pub use roles::{BUILTIN_ROLES, builtin_role, colour_role};
 pub use settings::{
     ClipSettings, Facing, FitBy, ModelSettings, PASS_NAMES, PartSettings, RoleSettings, pass_suffix,

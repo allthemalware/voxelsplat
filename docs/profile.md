@@ -16,6 +16,7 @@ voxelsplat-cli build game.json -o sprites
     "voxels_per_tile": 16,
     "directions": 8,
     "views": [0, 1, 2, 3, 4, 5, 6, 7],
+    "sheet": {"max_size": 2048, "spacing": 1, "power_of_two": true},
     "render": {
       "camera": {"kind": "tilt", "ground": 0.5},
       "tile_px": 16,
@@ -40,7 +41,7 @@ voxelsplat-cli build game.json -o sprites
 |---|---|
 | `profile` | Format number, always 1. Required. |
 | `name` | The game's name, for people. |
-| `settings` | Model settings, see [model.md](model.md). Any of them may be left out. |
+| `settings` | Model settings, see [model.md](model.md); `sheet` sets the layout, see [sheet.md](sheet.md). Any of them may be left out. |
 | `palette` | The colours the finished image may use; see below. |
 | `variants` | Named changes, each with its own `settings` and `palette`. |
 | `models` | What to render. `file` is required. `name` starts the names of the written files; without it that is the file's name without its extension. Each model may have its own `settings`, `palette` and `variants`. |

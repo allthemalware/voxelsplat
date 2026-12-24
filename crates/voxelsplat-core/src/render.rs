@@ -46,6 +46,8 @@ pub enum RenderError {
     ImageTooLarge { width: u64, height: u64 },
     /// A part projects too far from the scene origin to be drawn.
     PartTooFar { part_id: String },
+    /// The frames do not fit the requested sheet layout; the message says what is needed.
+    Layout(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -61,6 +63,7 @@ impl std::fmt::Display for RenderError {
                 f,
                 "part {part_id:?} projects more than {MAX_SCREEN_EXTENT} pixels from the scene origin"
             ),
+            Self::Layout(message) => f.write_str(message),
         }
     }
 }

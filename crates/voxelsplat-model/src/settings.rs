@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use voxelsplat_contract::{RenderSettings, TopologyMode};
+use voxelsplat_contract::{RenderSettings, SheetOptions, TopologyMode};
 
 use crate::error::ModelError;
 
@@ -123,6 +123,9 @@ pub struct ModelSettings {
     pub scale: u32,
     /// Extra sheets besides colour: `normal`, `depth`, `part_id`, `emission`, `specular`.
     pub passes: Vec<String>,
+    /// How the frames are laid out in the sheets (see `docs/sheet.md`).
+    #[serde(skip_serializing_if = "is_default_sheet")]
+    pub sheet: SheetOptions,
     /// Copied into every frame scene; `camera.rotation_steps` is set per view.
     pub render: RenderSettings,
 }
@@ -145,6 +148,7 @@ impl Default for ModelSettings {
             directions: 0,
             scale: 1,
             passes: Vec::new(),
+            sheet: SheetOptions::default(),
             render: RenderSettings::default(),
         }
     }
@@ -167,6 +171,10 @@ pub fn pass_suffix(pass: &str) -> &'static str {
 
 fn is_zero(value: &u8) -> bool {
     *value == 0
+}
+
+fn is_default_sheet(sheet: &SheetOptions) -> bool {
+    *sheet == SheetOptions::default()
 }
 
 fn bad(message: impl Into<String>) -> ModelError {
@@ -252,6 +260,7 @@ impl ModelSettings {
                 )));
             }
         }
+        self.sheet.validate().map_err(bad)?;
         self.render.validate().map_err(|e| bad(e.to_string()))?;
         Ok(())
     }

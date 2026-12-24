@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub mod sheet;
+
+pub use sheet::SheetOptions;
+
 pub const FORMAT_VERSION: &str = "1.6.0";
 pub const SUPPORTED_MAJOR: u32 = 1;
 
