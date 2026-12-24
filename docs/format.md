@@ -285,10 +285,13 @@ two parts touch.
 image to 1 to 256 colours. It runs last, so halos, separation lines and characters are included;
 `quantize` changes ink only. The other passes do not change. Each pixel takes the nearest
 colour by squared RGB distance, the first one on ties. With `ordered`, two colours alternate in a 4x4
-pattern where their mix is nearer: for the nearest colour `a` and every other colour `b`,
-`t` is the position of the pixel's colour along `a` to `b`, limited to 0 to 0.5, and the `b` with
-the lowest `|c - (a + t(b - a))|² + t(1 - t)|b - a|² / 8` is mixed in where the pattern's threshold is
-below `t · strength`. The pattern lies on the splat grid through the scene origin, so it keeps
+pattern where their mix is nearer. For the nearest colour `a` and another colour `b`, `t` is the position
+of the pixel's colour `c` along `a` to `b`, limited to 0 to 0.5, and the error is
+`|c - (a + t(b - a))|² + t(1 - t)(3l²/8 + h²/2)`: `l` is the difference in brightness between `a` and `b`,
+`(77r + 150g + 29b) / 256`, and `h²` the squared length of `b - a` less `l` in each channel, so contrasting hues
+rarely mix. The `b` with the lowest error is mixed in where the pattern's threshold is below `t · strength`.
+The pixel stays `a` if no error is below `|c - a|²`. A `b` is left out if another colour `p` lies between the two,
+`(a - p)·(b - p) < 0`. The pattern lies on the splat grid through the scene origin, so it keeps
 its place from frame to frame.
 
 ## Compatibility

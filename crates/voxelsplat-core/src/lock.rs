@@ -14,10 +14,40 @@ fn channels(c: [u8; 3]) -> [f64; 3] {
     [f64::from(c[0]), f64::from(c[1]), f64::from(c[2])]
 }
 
+/// Whether no other entry lies between `a` and `b`, that is, inside the ball that has
+/// them at its ends. Mixing across such an entry would only add noise.
+fn neighbours(a: [u8; 3], b: [u8; 3], colors: &[[u8; 3]]) -> bool {
+    colors.iter().all(|&p| {
+        p == a
+            || p == b
+            || (0..3)
+                .map(|k| (i32::from(a[k]) - i32::from(p[k])) * (i32::from(b[k]) - i32::from(p[k])))
+                .sum::<i32>()
+                >= 0
+    })
+}
+
+/// How much two colours stand out from each other when they alternate. A difference in
+/// hue counts four times as much as one in brightness: red dots on grey stone look like
+/// noise, darker grey ones like shading.
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let light = (d[0] * 77.0 + d[1] * 150.0 + d[2] * 29.0) / 256.0;
+    let mut hue2 = 0.0;
+    for v in d {
+        hue2 += (v - light) * (v - light);
+    }
+    3.0 * light * light / 8.0 + hue2 / 2.0
+}
+
 fn mix_for(c: [u8; 3], colors: &[[u8; 3]]) -> Mix {
     let a = quantize(c, colors);
     let (cf, af) = (channels(c), channels(a));
-    let mut best: Option<(f64, [u8; 3], f64)> = None;
+    // Without a mix the error is that of `a` alone.
+    let mut best = (0.0, a, 0.0);
+    for k in 0..3 {
+        best.0 += (cf[k] - af[k]) * (cf[k] - af[k]);
+    }
     for &b in colors {
         if b == a {
             continue;
@@ -36,15 +66,12 @@ fn mix_for(c: [u8; 3], colors: &[[u8; 3]]) -> Mix {
             let e = cf[k] - (af[k] + t * (bf[k] - af[k]));
             dist2 += e * e;
         }
-        let score = dist2 + t * (1.0 - t) * len2 / 8.0;
-        if best.is_none_or(|(s, _, _)| score < s) {
-            best = Some((score, b, t));
+        let score = dist2 + t * (1.0 - t) * contrast(af, bf);
+        if score < best.0 && neighbours(a, b, colors) {
+            best = (score, b, t);
         }
     }
-    match best {
-        Some((_, b, t)) => (a, b, t),
-        None => (a, a, 0.0),
-    }
+    (a, best.1, best.2)
 }
 
 /// Limits every visible pixel of `image` to the lock's colours. `anchor` is the

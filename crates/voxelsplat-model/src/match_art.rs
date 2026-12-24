@@ -311,11 +311,16 @@ fn nearest(palette: &[PaletteEntry], rgb: [u8; 3]) -> usize {
     best.0
 }
 
-/// The darkest palette entry that is drawn as thin lines, if there is one.
+/// The darkest palette entry that is drawn as lines, if there is one: either most of it
+/// is thin, or a good part is and it makes up most of the edge of the background (the
+/// most used colour, and anything transparent). The second case is an outline whose
+/// colour also fills dark areas.
 fn find_outline(grids: &[Grid], palette: &[PaletteEntry]) -> Option<[u8; 3]> {
     let mut entry_of: BTreeMap<[u8; 3], usize> = BTreeMap::new();
     let mut count = vec![0u64; palette.len()];
     let mut thin = vec![0u64; palette.len()];
+    // Pixels next to the background, by colour. The palette's first entry is the most used.
+    let mut edge = vec![0u64; palette.len()];
     for grid in grids {
         let mapped: Vec<Option<usize>> = grid
             .cells
@@ -343,10 +348,25 @@ fn find_outline(grids: &[Grid], palette: &[PaletteEntry]) -> Option<[u8; 3]> {
                 if across_x || across_y {
                     thin[e] += 1;
                 }
+                let background = |dx: i64, dy: i64| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    let inside =
+                        nx >= 0 && ny >= 0 && nx < grid.width as i64 && ny < grid.height as i64;
+                    inside && matches!(at(nx, ny), None | Some(0))
+                };
+                if e != 0
+                    && (background(-1, 0)
+                        || background(1, 0)
+                        || background(0, -1)
+                        || background(0, 1))
+                {
+                    edge[e] += 1;
+                }
             }
         }
     }
     let total: u64 = count.iter().sum();
+    let edges: u64 = edge.iter().sum();
     let lum_sum: u64 = palette
         .iter()
         .zip(&count)
@@ -356,9 +376,9 @@ fn find_outline(grids: &[Grid], palette: &[PaletteEntry]) -> Option<[u8; 3]> {
         .iter()
         .enumerate()
         .filter(|&(i, e)| {
-            count[i] * 100 >= total
-                && thin[i] * 10 >= count[i] * 6
-                && luminance(e.rgb) * total < lum_sum
+            let lines = thin[i] * 10 >= count[i] * 6;
+            let border = thin[i] * 10 >= count[i] * 3 && edge[i] * 2 > edges;
+            count[i] * 100 >= total && (lines || border) && luminance(e.rgb) * total < lum_sum
         })
         .map(|(_, e)| e.rgb)
         .min_by_key(|&rgb| (luminance(rgb), rgb))

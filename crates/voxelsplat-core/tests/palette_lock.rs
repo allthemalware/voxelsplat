@@ -1,14 +1,17 @@
 // CONTRACT
 //! Limiting the finished image to a palette (scene format 1.6, `palette_lock`).
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use voxelsplat_contract::{
     Ascii, Camera, CameraKind, Dither, PaletteLock, RenderSettings, Scene, Separation,
 };
 use voxelsplat_core::{
     palette, png_io,
-    render::{Passes, render_passes},
+    render::{Image, Passes, render_passes},
     scene::build_voxel_scene,
 };
 
@@ -163,6 +166,31 @@ fn ordered_dither_mixes_two_colours_in_the_right_share() {
         s.palette_lock = lock(&two, Dither::Ordered, 1.0)
     });
     assert_eq!(colours(&out).len(), 1);
+}
+
+#[test]
+fn a_mix_uses_neighbouring_colours_of_a_like_hue() {
+    let mixed = |rgb: [u8; 3], colors: &[[u8; 3]]| {
+        let mut image = Image::new(16, 16);
+        image.fill_rect(0, 0, 16, 16, rgb);
+        let lock = lock(colors, Dither::Ordered, 1.0).unwrap();
+        voxelsplat_core::lock::apply(&mut image, [0, 0], 1, &lock);
+        let mut counts = BTreeMap::new();
+        for p in image.rgba.chunks_exact(4) {
+            *counts.entry([p[0], p[1], p[2]]).or_insert(0) += 1;
+        }
+        counts
+    };
+    // A colour on the far side of the nearest one doesn't stop the mix.
+    let greys = [[0; 3], [100; 3], [200; 3]];
+    let light = mixed([140; 3], &greys);
+    assert_eq!(light, BTreeMap::from([([100; 3], 160), ([200; 3], 96)]));
+    // Black and white don't mix across the grey between them.
+    let dark = mixed([64; 3], &[[0; 3], [255; 3], [128; 3]]);
+    assert!(!dark.contains_key(&[255; 3]) && dark.len() == 2, "{dark:?}");
+    // Red would bring blue-grey closer to grey, but as dots it only looks like noise.
+    let stone = mixed([110, 104, 118], &[[86, 108, 134], [177, 62, 83]]);
+    assert_eq!(stone, BTreeMap::from([([86, 108, 134], 256)]));
 }
 
 #[test]

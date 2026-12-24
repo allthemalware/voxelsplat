@@ -125,6 +125,22 @@ fn art_without_dark_lines_has_no_outline() {
 }
 
 #[test]
+fn an_outline_that_also_fills_dark_areas_is_found() {
+    // A figure with a dark body in its outline's colour and a lighter thin trim, which
+    // alone would pass as lines.
+    let trim = [60, 70, 140];
+    let mut image = Image::new(60, 40);
+    image.fill_rect(0, 0, 60, 40, SKY);
+    for x in [4, 24, 44] {
+        image.fill_rect(x, 5, 12, 30, INK);
+        image.fill_rect(x + 1, 6, 10, 18, SKIN);
+        image.fill_rect(x + 2, 26, 8, 1, trim);
+        image.fill_rect(x + 2, 30, 8, 1, trim);
+    }
+    assert_eq!(read(image).outline, Some(INK));
+}
+
+#[test]
 fn many_colours_are_reduced_to_the_number_asked_for() {
     let mut photo = Image::new(64, 64);
     for y in 0..64u32 {

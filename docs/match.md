@@ -14,7 +14,8 @@ It works out three things:
   that grid, so use a PNG at a whole-number zoom.
 - **Palette.** If the art has at most 32 colours (`--colours N` changes that, up to 256) they are used as they are. Otherwise
   similar colours are merged until that many are left.
-- **Outline.** The darkest colour that is mostly drawn as thin lines, if there is one.
+- **Outline.** The darkest colour that is drawn as lines, if there is one: mostly thin, or partly thin and
+  most of the edge around the background.
 
 The profile sets `render.tile_px` and `voxels_per_tile` to 16; `--tile N` sets the size of one of your
 game's tiles in art pixels. One splat becomes one art pixel. The camera is not guessed: set
