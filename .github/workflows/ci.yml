@@ -190,6 +190,10 @@ jobs:
   release:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.blender.result == 'success' }}
     needs: [test, test-macos, blender]
+    # Both workflows attach to one draft on a tag; taking turns keeps them from making two.
+    concurrency:
+      group: ${{ startsWith(github.ref, 'refs/tags/') && format('release-{0}', github.ref_name) || format('package-{0}-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
