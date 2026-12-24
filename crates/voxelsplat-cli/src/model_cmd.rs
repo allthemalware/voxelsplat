@@ -19,7 +19,7 @@ pub fn handles(command: &str) -> bool {
     matches!(command, "model-info" | "model")
 }
 
-fn load_model(path: &str) -> Result<Model, String> {
+pub(crate) fn load_model(path: &str) -> Result<Model, String> {
     let bytes = fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?;
     let stem = Path::new(path)
         .file_stem()
@@ -70,7 +70,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("could not write {}: {e}", path.display()))
 }
 

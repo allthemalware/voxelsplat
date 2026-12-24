@@ -1,5 +1,6 @@
 use std::{env, fs, process::ExitCode, time::Instant};
 
+mod build_cmd;
 mod model_cmd;
 
 use serde_json::json;
@@ -26,6 +27,9 @@ const USAGE: &str = "usage:
   voxelsplat-cli model    <model.glb|.gltf> --settings <s.json> -o <dir> [--threads N] [--scenes <dir>]
                           (renders a glTF model's clips to sheets, passes and sidecars;
                            see docs/model.md)
+  voxelsplat-cli build    <game.json> -o <dir> [--variant <name>]... [--model <name>]... [--threads N]
+                          (renders every model of a game profile in every variant;
+                           see docs/profile.md)
   voxelsplat-cli <scene.json>            (same as validate)";
 
 fn load(path: &str) -> Result<Scene, String> {
@@ -103,6 +107,9 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if let Some(command) = args.first().filter(|c| model_cmd::handles(c)) {
         return model_cmd::run(command, &args[1..]);
+    }
+    if args.first().is_some_and(|c| build_cmd::handles(c)) {
+        return build_cmd::run(&args[1..]);
     }
     let (command, rest) = match args.first().map(String::as_str) {
         Some("validate" | "inspect" | "render" | "sheet" | "bench") => {

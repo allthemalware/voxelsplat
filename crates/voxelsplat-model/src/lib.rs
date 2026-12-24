@@ -13,6 +13,8 @@ mod frames;
 mod info;
 mod math;
 mod model;
+mod palette_file;
+mod profile;
 mod render;
 mod roles;
 mod settings;
@@ -21,6 +23,8 @@ pub use error::ModelError;
 pub use frames::Fit;
 pub use info::{BoundsInfo, ClipInfo, MaterialInfo, ModelInfo, PaletteInfo, PartInfo};
 pub use model::{Model, stable_id};
+pub use palette_file::parse_palette;
+pub use profile::{Profile, ProfileModel};
 pub use render::{ClipSheets, Rgba, base_name, encode_png, frame_scenes, render_model};
 pub use roles::{BUILTIN_ROLES, builtin_role, colour_role};
 pub use settings::{

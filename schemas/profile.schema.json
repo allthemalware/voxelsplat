@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "voxelsplat game profile",
+  "type": "object",
+  "required": ["profile"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "profile": { "const": 1 },
+    "name": { "type": "string" },
+    "settings": { "$ref": "#/$defs/settings" },
+    "palette": { "$ref": "#/$defs/palette" },
+    "variants": { "$ref": "#/$defs/variants" },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file"],
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string", "minLength": 1 },
+          "name": { "$ref": "#/$defs/name" },
+          "settings": { "$ref": "#/$defs/settings" },
+          "palette": { "$ref": "#/$defs/palette" },
+          "variants": { "$ref": "#/$defs/variants" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9 ._-]*$" },
+    "settings": { "type": "object", "description": "Model settings, see docs/model.md." },
+    "palette": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+        }
+      ]
+    },
+    "variants": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "settings": { "$ref": "#/$defs/settings" },
+          "palette": { "$ref": "#/$defs/palette" }
+        }
+      }
+    }
+  }
+}
