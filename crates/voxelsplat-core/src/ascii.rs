@@ -13,7 +13,7 @@ use voxelsplat_contract::Ascii;
 use crate::render::Image;
 
 /// 4x4 ordered-dither matrix.
-const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+pub(crate) const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 /// A braille pattern (U+2800..=U+28FF) as an 8x8 bitmap: bits 0..=7 of the code
 /// point are dots 1..=8, two columns of four 2x2 dots.

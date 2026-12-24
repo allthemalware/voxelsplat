@@ -6,6 +6,7 @@ pub mod ascii;
 pub mod batch;
 pub mod camera;
 pub mod linalg;
+pub mod lock;
 pub mod looks;
 pub mod palette;
 pub mod png_io;

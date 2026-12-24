@@ -1019,6 +1019,14 @@ fn raster(
             separation.color,
         );
     }
+    if let Some(lock) = &settings.palette_lock {
+        crate::lock::apply(
+            &mut image,
+            [ox - s / 2, oy - s / 2],
+            settings.splat_px,
+            lock,
+        );
+    }
     // The scene origin projects to unpadded screen position (0, 0). Splats lie within
     // MAX_SCREEN_EXTENT of it and padding is capped, so the offsets fit in i32.
     Ok(Passes {
