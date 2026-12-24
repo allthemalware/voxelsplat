@@ -118,7 +118,7 @@ No mode promises watertight output without topology prerequisites. The validator
 ## Godot extension
 
 `crates/voxelsplat-godot` wraps `voxelsplat-model` as a GDExtension (godot-rust, `api-4-7`,
-loads in Godot 4.7 and later). A model is loaded from bytes and rendered on a worker thread
+loads in Godot 4.2 and later). A model is loaded from bytes and rendered on a worker thread
 that holds only Rust data; the `Image`s are built on the calling thread when the result is
 taken, so rendering needs no engine threading support. Progress and cancellation work per
 clip because the model renderer reports no finer steps. `.github/workflows/godot.yml` builds

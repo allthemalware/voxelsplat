@@ -14,7 +14,7 @@ disk: a game can render its models when a level loads.
 3. Export presets need no extra settings: the libraries listed in the `.gdextension` file are
    copied into the export for the matching platform.
 
-Requires Godot 4.7 or later. Libraries are provided for Linux x86_64, Windows x86_64, macOS
+Requires Godot 4.2 or later; tested in 4.2.2, 4.3, 4.4.1, 4.5.1, 4.6 and 4.8. Libraries are provided for Linux x86_64, Windows x86_64, macOS
 (universal), Android arm64 and Android x86_64.
 
 To build the library yourself: `cargo build --release -p voxelsplat-godot`, then copy

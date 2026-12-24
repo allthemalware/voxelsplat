@@ -14,7 +14,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # The default features generate the engine classes (Image and friends) the extension uses.
-godot = { version = "0.5.6", features = ["api-4-7"] }
+# `api-4-2` is the oldest engine the library loads in; it works in all later ones.
+godot = { version = "0.5.6", features = ["api-4-2"] }
 serde.workspace = true
 serde_json.workspace = true
 voxelsplat-contract = { path = "../voxelsplat-contract" }

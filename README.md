@@ -139,7 +139,7 @@ look) and the conventions for models made in Blender are in `docs/model.md`.
 
 ## In Godot
 
-`crates/voxelsplat-godot` is a Godot 4.7+ extension (an addon, `addons/voxelsplat/`) that
+`crates/voxelsplat-godot` is a Godot 4.2+ extension (an addon, `addons/voxelsplat/`) that
 loads a glTF model from bytes and renders its clips to `Image`s per pass, plus the
 sidecar, on worker threads, so a game can make its sprite sheets when a level loads.
 See `docs/godot.md`.

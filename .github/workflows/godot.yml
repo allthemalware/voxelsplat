@@ -7,7 +7,8 @@ on:
   pull_request:
 
 env:
-  GODOT_VERSION: "4.7-stable"
+  # The oldest version the addon supports and a recent one.
+  GODOT_VERSIONS: "4.2.2-stable 4.8-stable"
 
 jobs:
   linux:
@@ -16,13 +17,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p voxelsplat-godot
-      - name: Install Godot
+      - name: Headless test in every Godot version
         run: |
-          curl -sSL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
-          unzip -q godot.zip
-          echo "GODOT=$PWD/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
-      - name: Headless test
-        run: crates/voxelsplat-godot/tests/run.sh
+          for version in $GODOT_VERSIONS; do
+            curl -sSfL -o godot.zip "https://github.com/godotengine/godot-builds/releases/download/${version}/Godot_v${version}_linux.x86_64.zip"
+            unzip -qo godot.zip
+            GODOT="$PWD/Godot_v${version}_linux.x86_64" crates/voxelsplat-godot/tests/run.sh
+          done
       - run: cargo build --release -p voxelsplat-godot
       - uses: actions/upload-artifact@v7
         with:
