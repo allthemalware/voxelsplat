@@ -220,7 +220,7 @@ export function angleSettings(look, palette, angle) {
  * and `outlines` are keyed by role name; anything unset (or at its default) is left
  * out, so a scene without such settings stays at format 1.4.
  */
-function addLooks(render, look, palette) {
+export function addLooks(render, look, palette) {
   const looks = {};
   const roleLooks = {};
   const surfaces = {};

@@ -6,6 +6,7 @@ import { Engine } from "./engine.js";
 import { ACCEPT, loadModel, readPixels } from "./model.js";
 import { LocalPool, Pool } from "./pool.js";
 import { AbortError, colourRole, Project } from "./project.js";
+import { fromSettings, resolve, toProfile, updateProfile } from "./profile.js";
 import { FACINGS } from "./sampler.js";
 import { ANGLE_SETS, ANGLES, ASCII_RAMPS, AXIS_PATTERNS, LIGHTINGS, LOOK_PATTERNS, TILT_VIEWS, angleSettings } from "./scene.js";
 import { baseName, cliNote, PASS_SUFFIX, scenePath, sidecar, sidecarText } from "./sheet.js";
@@ -16,6 +17,7 @@ const $ = (id) => document.getElementById(id);
 const WASM_URL = new URL("../voxelsplat.wasm", import.meta.url);
 const WORKER_URL = new URL("./worker.js", import.meta.url);
 const DECODER_PATH = new URL("../vendor/three/examples/jsm/libs/draco/", import.meta.url).href;
+const MODEL_FILE = /\.(glb|gltf|fbx|obj)$/i;
 const ROLE_CHOICES = [["", "Own colour"], ["emissive", "Glows"], ["style", "Style halo"]];
 
 const app = {
@@ -33,6 +35,9 @@ const app = {
   lock: [],
   lockName: "",
   engine: null,
+  modelFile: "",
+  game: null,
+  shot: null,
 };
 
 // ---------------------------------------------------------------------------- status
@@ -287,7 +292,32 @@ function imageCanvas(width, height, rgba) {
   return canvas;
 }
 
+/** The screenshot behind the sprite: one art pixel as large as one sprite pixel. */
+function paintShot() {
+  const view = $("shot-view");
+  const box = $("preview-box");
+  view.hidden = $("backdrop").value !== "shot" || !app.shot;
+  if (view.hidden) return;
+  const width = Math.max(1, box.clientWidth);
+  const height = Math.max(1, box.clientHeight);
+  if (view.width !== width) view.width = width;
+  if (view.height !== height) view.height = height;
+  const context = view.getContext("2d");
+  context.imageSmoothingEnabled = false;
+  context.clearRect(0, 0, width, height);
+  // It stays with the sprite when a large one is scrolled.
+  view.style.transform = `translate(${box.scrollLeft}px, ${box.scrollTop}px)`;
+  const sprite = $("preview");
+  const { bitmap, pixelSize } = app.shot;
+  const x = app.shot.x + (Math.max(0, sprite.offsetWidth - width) / 2) - box.scrollLeft;
+  const y = app.shot.y + (Math.max(0, sprite.offsetHeight - height) / 2) - box.scrollTop;
+  const scale = Number($("zoom").value) / pixelSize;
+  const [w, h] = [bitmap.width * scale, bitmap.height * scale];
+  context.drawImage(bitmap, Math.round((width - w) / 2 + x), Math.round((height - h) / 2 + y), w, h);
+}
+
 function paint() {
+  paintShot();
   const canvas = $("preview");
   const shown = app.shown;
   if (!shown) return;
@@ -684,12 +714,311 @@ async function openFiles(files) {
       for (const id of ["animation", "shape", "colours", "look", "output"]) $(id).disabled = false;
       $("render").disabled = false;
       loaded.warnings.forEach((w) => message(w, "warning"));
+      app.modelFile = [...files].find((f) => f.name.replace(/\.[^.]*$/, "") === loaded.name && MODEL_FILE.test(f.name))?.name ?? loaded.name;
+      // A profile opened before the model has its colours by role name to set now.
+      if (app.game?.palettes) profileForModel();
     });
     await preview();
   } catch (error) {
     $("model-info").textContent = "Could not read that model.";
     fail(error);
   }
+}
+
+// ------------------------------------------------------------------------------ game
+
+const baseOf = (path) => path.replace(/^.*[\\/]/, "");
+
+/** The form's reaction to a change of settings. */
+function changed() {
+  $("ascii-options").hidden = !on("ascii");
+  showPixelInfo(readSettings());
+  if (app.project) schedulePreview();
+}
+
+/** Selects `value`, as a choice of its own if the list doesn't have it. */
+function choose(id, value) {
+  const select = $(id);
+  if (![...select.options].some((o) => o.value === String(value))) {
+    const after = [...select.options].find((o) => Number(o.value) > value);
+    select.insertBefore(new Option(value, value), after ?? null);
+  }
+  select.value = String(value);
+}
+
+/** Sets the form from the page settings of a profile (`fromSettings`). */
+function fillForm(page) {
+  const set = (id, value) => {
+    $(id).value = String(value);
+  };
+  const check = (id, value) => {
+    $(id).checked = value;
+  };
+  if (app.project) {
+    const index = app.project.clips.findIndex((c) => c.name === page.clip);
+    if (page.clip && index < 0) message(`The model has no clip called ${page.clip}, so the rest pose is shown.`, "warning");
+    set("clip", index < 0 ? "" : index);
+  }
+  set("fps", page.fps);
+  check("loop", page.loop);
+  check("in-place", page.inPlace);
+  set("facing", page.facing);
+  set("size", page.size);
+  set("fit-by", page.fitBy);
+  choose("voxels", page.voxels);
+  app.voxels = page.voxels;
+  set("seed", page.seed);
+  set("topology", page.topology);
+  set("colour-count", page.colourCount);
+  set("separation", page.separation.by);
+  set("separation-colour", toHex(page.separation.colour));
+  set("separation-px", page.separation.px);
+  for (const angle of ANGLES) check(`angle-${angle.id}`, page.angles.includes(angle.id));
+  set("tilt-view", page.tiltView);
+  check("sort", page.sort === "splat");
+  check("lock-dither", page.lockDither);
+  set("tile-px", page.tilePx);
+  set("splat-px", page.splatPx);
+  set("padding", page.paddingPx);
+  check("outline", page.outline);
+  set("outline-colour", toHex(page.outlineColour));
+  set("outline-px", page.outlinePx);
+  set("lighting", page.lighting);
+  set("light-steps", page.lightSteps);
+  set("speckle", page.speckle);
+  check("ascii", page.ascii);
+  set("ascii-ramp", page.asciiRamp);
+  set("ascii-cell", page.asciiCell);
+  check("ascii-dither", page.asciiDither);
+  check("ascii-background", page.asciiBackground);
+  check("passes", page.passes);
+  set("normal-space", page.normalSpace);
+  choose("scale", page.scale);
+
+  // The colours, by role name, once there is a model to give them.
+  if (app.project) {
+    buildSwatches();
+    [...$("swatches").children].forEach((li, i) => {
+      const role = page.names[i] ?? colourRole(i);
+      const field = (name) => li.querySelector(`[data-field="${name}"]`);
+      li.querySelector("select").value = ROLE_CHOICES.some(([value]) => value === role) ? role : "";
+      if (page.palette[role]) li.querySelector("input").value = toHex(page.palette[role]);
+      const look = page.colourLooks[role];
+      if (look) {
+        field("look").value = look.pattern;
+        field("seed").value = String(look.seed);
+        field("axis").value = look.axis;
+        field("axis").disabled = !AXIS_PATTERNS.includes(look.pattern);
+      }
+      const surface = page.surfaces[role];
+      if (surface) {
+        field("metallic").value = String(surface.metallic);
+        field("roughness").value = String(surface.roughness);
+      }
+      const outline = page.outlines[role];
+      if (outline) {
+        field("outline-mode").value = outline.mode;
+        field("outline-colour").value = toHex(outline.colour);
+        field("outline-px").value = String(outline.px);
+      }
+    });
+  }
+  const colours = JSON.stringify(page.lockColours);
+  if (colours !== JSON.stringify(app.lock)) {
+    const file = Object.entries(app.game.palettes).find(([, list]) => JSON.stringify(list) === colours)?.[0];
+    app.lock = page.lockColours;
+    app.lockName = baseOf(file ?? app.game.file);
+  }
+  showLock();
+}
+
+/** Makes the choices of variant and model for the profile that was opened. */
+function fillChoices(info) {
+  $("profile-variant").replaceChildren(new Option("None", ""), ...info.variants.map((name) => new Option(name, name)));
+  $("profile-model").replaceChildren(new Option("A new one", ""), ...info.models.map((m) => new Option(m.name, m.name)));
+  $("profile-variant").closest("label").hidden = !info.variants.length;
+  $("profile-model").closest("label").hidden = !info.models.length;
+}
+
+/** Selects the profile's entry for the model that is loaded; false if it has none. */
+function chooseModel() {
+  const match = app.game.info.models.find((m) => baseOf(m.file) === app.modelFile);
+  $("profile-model").value = match?.name ?? "";
+  return Boolean(match);
+}
+
+/** The settings as they would be saved, complete, to see later what was changed. */
+function savedSettings() {
+  const s = readSettings();
+  return resolve(app.engine, s, { file: app.modelFile || "model", clip: app.project ? clipOf(s)?.name ?? "" : "" });
+}
+
+/** Sets the form from the opened profile, with the model and variant chosen. */
+function applyProfile() {
+  const game = app.game;
+  const settings = app.engine.profileSettings(game.text, {
+    model: $("profile-model").value || undefined,
+    variant: $("profile-variant").value || undefined,
+    palettes: game.palettes,
+  });
+  const { page, missing } = fromSettings(settings);
+  fillForm(page);
+  game.page = page;
+  game.form = readSettings();
+  game.before = savedSettings();
+  if (missing.length) {
+    message(`${game.file}: the page can't show ${missing.join(", ")}. Saving keeps ${missing.length === 1 ? "it" : "them"} as in the file.`, "warning");
+  }
+}
+
+/** The settings of the look, which stay when another model is loaded. */
+const LOOK_KEYS = ["voxels", "separation", "angles", "tiltView", "sort", "lockColours", "lockDither", "tilePx", "splatPx", "paddingPx",
+  "outline", "outlineColour", "outlinePx", "lighting", "lightSteps", "speckle", "ascii", "asciiRamp", "asciiCell", "asciiDither",
+  "asciiBackground", "passes", "normalSpace", "scale"];
+
+/** Applies the opened profile to a model loaded after it, keeping changes made to the look. */
+function profileForModel() {
+  const now = readSettings();
+  const { form } = app.game;
+  const mine = LOOK_KEYS.filter((key) => JSON.stringify(now[key]) !== JSON.stringify(form[key])).map((key) => [key, now[key]]);
+  chooseModel();
+  applyProfile();
+  if (mine.length) fillForm({ ...app.game.page, ...Object.fromEntries(mine) });
+  $("ascii-options").hidden = !on("ascii");
+  showPixelInfo(readSettings());
+}
+
+/** Opens a profile and the palette files it names, or the palette files it waits for. */
+async function openProfile(files) {
+  clearMessages();
+  try {
+    app.engine ??= await Engine.load(WASM_URL);
+    const json = files.find((f) => /\.json$/i.test(f.name));
+    const game = json ? { file: json.name, text: await json.text(), files: new Map() } : app.game;
+    if (!game) {
+      message("Open the profile (.json) first, with the palette files it names.", "error");
+      return;
+    }
+    for (const file of files) if (file !== json) game.files.set(file.name, new Uint8Array(await file.arrayBuffer()));
+    game.info = app.engine.profile(game.text);
+    game.palettes = null;
+    app.game = game;
+    const absent = game.info.palettes.filter((path) => !game.files.has(baseOf(path)));
+    if (absent.length) {
+      message(`${game.file} needs ${absent.map(baseOf).join(", ")}. Open ${absent.length === 1 ? "that file" : "those files"} too.`, "warning");
+      return;
+    }
+    game.palettes = {};
+    for (const path of game.info.palettes) game.palettes[path] = app.engine.palette(game.files.get(baseOf(path)));
+    $("game-name").value = game.info.name ?? "";
+    fillChoices(game.info);
+    // Before a model is loaded, the first one's settings show the game's look.
+    if (!chooseModel() && !app.project) $("profile-model").value = game.info.models[0]?.name ?? "";
+    applyProfile();
+    changed();
+  } catch (error) {
+    if (error.fatal) app.engine = null;
+    message(`${files.map((f) => f.name).join(", ")}: ${error.message}`, "error");
+  }
+}
+
+/** Downloads the page's settings as a profile: the one opened with the changes, or a new one. */
+function saveProfile() {
+  clearMessages();
+  if (!app.project) {
+    message("Open a model first: a profile lists the models it is for.", "error");
+    return;
+  }
+  const s = readSettings();
+  const name = $("game-name").value.trim();
+  const variant = $("profile-variant").value;
+  const { profile, left } = toProfile(s, { name, file: app.modelFile, clip: clipOf(s)?.name ?? "" });
+  const game = app.game?.palettes ? app.game : null;
+  let out = profile;
+  if (game) {
+    out = updateProfile(JSON.parse(game.text), {
+      model: game.info.models.findIndex((m) => m.name === $("profile-model").value),
+      variant, name, entry: profile.models[0], before: game.before, after: savedSettings(),
+    });
+  }
+  const file = `${name.replace(/[^\p{L}\p{N} _.-]/gu, "_") || "game"}.json`;
+  const a = link(file, `${JSON.stringify(out, null, 2)}\n`, "application/json", file);
+  const div = document.createElement("div");
+  div.className = "message info";
+  div.append("Saved ", a, game && variant ? `, with the changes in its variant ${variant}.` : ".");
+  if (left.length) {
+    const names = left.map((id) => ANGLES.find((angle) => angle.id === id)?.name ?? id);
+    div.append(` A profile has one camera, so these angles are not in it: ${names.join(", ")}.`);
+  }
+  $("messages").append(div);
+  a.click();
+}
+
+/** Shows the screenshot behind the sprite, or the plain backdrop chosen. */
+function showBackdrop() {
+  $("preview-box").className = `screen ${$("backdrop").value}`;
+  paintShot();
+}
+
+/** Reads a screenshot's pixel size, palette and outline, and keeps it as a backdrop. */
+async function matchShot(file) {
+  clearMessages();
+  try {
+    app.engine ??= await Engine.load(WASM_URL);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const tile = int("shot-tile", 1, 256, 16);
+    const found = app.engine.match(bytes, { colours: 32, tile });
+    // Decoded once; painting only draws it.
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    app.shot?.bitmap.close();
+    app.shot = { bitmap, pixelSize: found.pixelSize, x: 0, y: 0 };
+    $("tile-px").value = String(tile);
+    $("splat-px").value = "1";
+    choose("voxels", tile);
+    app.voxels = tile;
+    $("outline").checked = Boolean(found.outline);
+    if (found.outline) $("outline-colour").value = toHex(found.outline);
+    app.lock = found.palette;
+    app.lockName = file.name;
+    showLock();
+    $("shot-info").hidden = false;
+    $("shot-info").textContent = `Pixel size ${pixelText(found.pixelSize)} px, ${plural(found.palette.length, "colour")}, ` +
+      `outline ${found.outline ? toHex(found.outline) : "none"}.`;
+    $("backdrop").querySelector('option[value="shot"]').disabled = false;
+    $("backdrop").value = "shot";
+    showBackdrop();
+    changed();
+  } catch (error) {
+    if (error.fatal) app.engine = null;
+    message(`${file.name}: ${error.message}`, "error");
+  }
+}
+
+/** Dragging in the preview moves the screenshot. */
+function wireShotDrag() {
+  const box = $("preview-box");
+  let from = null;
+  let queued = false;
+  box.addEventListener("pointerdown", (event) => {
+    if (!app.shot || $("backdrop").value !== "shot" || event.target.closest("#preview-empty")) return;
+    from = { x: event.clientX, y: event.clientY };
+    box.setPointerCapture(event.pointerId);
+  });
+  box.addEventListener("pointermove", (event) => {
+    if (!from) return;
+    app.shot.x += event.clientX - from.x;
+    app.shot.y += event.clientY - from.y;
+    from = { x: event.clientX, y: event.clientY };
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      paintShot();
+    });
+  });
+  for (const type of ["pointerup", "pointercancel"]) box.addEventListener(type, () => { from = null; });
+  window.addEventListener("resize", paintShot);
+  box.addEventListener("scroll", paintShot);
 }
 
 // ------------------------------------------------------------------------------ start
@@ -763,14 +1092,9 @@ function wire() {
     showPanel(false);
     renderSheet();
   });
-  const changed = () => {
-    $("ascii-options").hidden = !on("ascii");
-    showPixelInfo(readSettings());
-    if (app.project) schedulePreview();
-  };
   form.addEventListener("input", (event) => {
     const target = event.target;
-    if (target.id === "files" || target.id === "lock-file") return;
+    if (target.id === "files" || target.id === "lock-file" || target.closest("#game")) return;
     if (target.id === "colour-count") buildSwatches();
     if (target.id === "voxels") followVoxels();
     if (target.dataset.field === "look") {
@@ -817,9 +1141,26 @@ function wire() {
   $("cancel").addEventListener("click", () => app.task?.controller.abort());
   $("play").addEventListener("click", play);
   $("zoom").addEventListener("change", paint);
-  $("backdrop").addEventListener("change", () => {
-    $("preview-box").className = `canvas-box ${$("backdrop").value}`;
+  $("backdrop").addEventListener("change", showBackdrop);
+  $("profile-file").addEventListener("change", async (event) => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    if (files.length) await openProfile(files);
   });
+  for (const id of ["profile-variant", "profile-model"]) {
+    $(id).addEventListener("change", () => {
+      clearMessages();
+      applyProfile();
+      changed();
+    });
+  }
+  $("profile-save").addEventListener("click", saveProfile);
+  $("shot-file").addEventListener("change", async (event) => {
+    const [file] = event.target.files;
+    event.target.value = "";
+    if (file) await matchShot(file);
+  });
+  wireShotDrag();
   $("frame").addEventListener("input", () => {
     stopPlaying();
     schedulePreview();

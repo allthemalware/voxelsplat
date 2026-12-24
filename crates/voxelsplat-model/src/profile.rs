@@ -326,6 +326,26 @@ impl Profile {
             .collect()
     }
 
+    /// The palette files the profile names, each once: the profile's, the variants',
+    /// then the models' with their variants', in file order.
+    pub fn palette_files(&self) -> Vec<&str> {
+        let mut layers: Vec<&Layer> = vec![&self.layer];
+        layers.extend(self.variants.values());
+        for entry in &self.models {
+            layers.push(&entry.layer);
+            layers.extend(entry.variants.values());
+        }
+        let mut files: Vec<&str> = Vec::new();
+        for layer in layers {
+            if let Some(PaletteSource::File(path)) = &layer.palette {
+                if !files.contains(&path.as_str()) {
+                    files.push(path);
+                }
+            }
+        }
+        files
+    }
+
     /// The settings of one model in one variant. `read` returns a palette file's bytes by
     /// the path written in the profile.
     pub fn settings(
@@ -339,10 +359,31 @@ impl Profile {
             .iter()
             .find(|m| m.name == model)
             .ok_or_else(|| bad(format!("the profile has no model {model:?}")))?;
-        let context = match variant {
-            Some(v) => format!("model {model:?}, variant {v:?}"),
-            None => format!("model {model:?}"),
+        self.resolve(Some(entry), variant, read)
+    }
+
+    /// The settings the profile and one variant give on their own, with no model.
+    pub fn own_settings(
+        &self,
+        variant: Option<&str>,
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<ModelSettings, ModelError> {
+        self.resolve(None, variant, read)
+    }
+
+    fn resolve(
+        &self,
+        entry: Option<&Entry>,
+        variant: Option<&str>,
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<ModelSettings, ModelError> {
+        let mut context = match entry {
+            Some(e) => format!("model {:?}", e.name),
+            None => "profile".to_owned(),
         };
+        if let Some(v) = variant {
+            context = format!("{context}, variant {v:?}");
+        }
 
         let mut layers: Vec<&Layer> = vec![&self.layer];
         if let Some(name) = variant {
@@ -352,9 +393,11 @@ impl Profile {
                 .ok_or_else(|| bad(format!("{context}: the profile has no variant {name:?}")))?;
             layers.push(own);
         }
-        layers.push(&entry.layer);
-        if let Some(own) = variant.and_then(|v| entry.variants.get(v)) {
-            layers.push(own);
+        if let Some(entry) = entry {
+            layers.push(&entry.layer);
+            if let Some(own) = variant.and_then(|v| entry.variants.get(v)) {
+                layers.push(own);
+            }
         }
 
         let mut merged = Value::Object(Map::new());

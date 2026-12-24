@@ -206,6 +206,37 @@ export class Engine {
     return this.#guard(() => JSON.parse(decoder.decode(this.#with(bytes, (ptr, len) => this.#take(this.exports.vs_palette(ptr, len))))));
   }
 
+  #json(call) {
+    return this.#guard(() => JSON.parse(decoder.decode(call())));
+  }
+
+  /** A game profile's `{name, variants, models: [{name, file}], palettes}`, from its JSON text. */
+  profile(text) {
+    return this.#json(() => this.#with(encoder.encode(text), (ptr, len) => this.#take(this.exports.vs_profile(ptr, len))));
+  }
+
+  /**
+   * The settings a profile gives a model (and variant), or its own without a model.
+   * `palettes` holds the colours of each palette file the profile names, by path.
+   */
+  profileSettings(text, { model, variant, palettes } = {}) {
+    const request = encoder.encode(JSON.stringify({ profile: text, model, variant, palettes }));
+    return this.#json(() => this.#with(request, (ptr, len) => this.#take(this.exports.vs_profile_settings(ptr, len))));
+  }
+
+  /**
+   * Reads a game's screenshot (PNG bytes): `{pixelSize, palette, exact, outline, profile}`.
+   * `tile` is the size of a game tile in art pixels.
+   */
+  match(png, { colours = 32, tile = 16 } = {}) {
+    const input = new Uint8Array(8 + png.length);
+    const view = new DataView(input.buffer);
+    view.setUint32(0, colours, true);
+    view.setUint32(4, tile, true);
+    input.set(png, 8);
+    return this.#json(() => this.#with(input, (ptr, len) => this.#take(this.exports.vs_match(ptr, len))));
+  }
+
   /** PNG bytes of an RGBA image scaled by a whole factor, from the renderer's encoder. */
   png(width, height, rgba, scale = 1) {
     const input = new Uint8Array(12 + rgba.length);

@@ -112,6 +112,71 @@ test("the page renders sheets the CLI reproduces", { skip: !browser && "no Chrom
 });
 
 /** The pixels of an 8-bit RGBA PNG, as `{width, height, rgba}`. */
+test("a profile opened with its palette file sets the page and saves back as it was", { skip: !browser && "no Chromium-family browser found" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "voxelsplat-web-"));
+  try {
+    const model = join(dir, "rigid.glb");
+    writeFileSync(model, rigidModel());
+    const night = [[20, 12, 28], [133, 149, 161], [210, 170, 153], [208, 70, 72]];
+    const hex = (rgb) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+    const palette = join(dir, "night.hex");
+    writeFileSync(palette, night.map((rgb) => hex(rgb).slice(1)).join("\n") + "\n");
+    await withPage(async ({ page, errors }) => {
+      await (await page.$("#files")).uploadFile(model);
+      await waitStatus(page, ["ready"]);
+      const count = await page.$$eval("#swatches li", (items) => items.length);
+      const roles = {};
+      for (let i = 0; i < count; i++) roles[`colour_${String(i + 1).padStart(2, "0")}`] = night[i % night.length];
+      const opened = {
+        profile: 1,
+        name: "night",
+        palette: "night.hex",
+        settings: { voxels_per_tile: 12, scale: 2, render: { tile_px: 24, outline: null } },
+        models: [{ file: "rigid.glb", settings: { size: 2, topology: "solid_fallback", render: { palette: roles } } }],
+      };
+      const profile = join(dir, "night.json");
+      writeFileSync(profile, JSON.stringify(opened, null, 2));
+
+      // The palette file is named by the profile, so it is chosen with it.
+      await (await page.$("#profile-file")).uploadFile(profile, palette);
+      await page.waitForFunction(() => document.querySelector("#voxels").value === "12");
+      assert.equal(await page.$eval("#scale", (e) => e.value), "2");
+      assert.equal(await page.$eval("#tile-px", (e) => e.value), "24");
+      assert.equal(await page.$eval("#size", (e) => Number(e.value)), 2);
+      assert.equal(await page.$eval("#outline", (e) => e.checked), false);
+      assert.equal(await page.$eval("#game-name", (e) => e.value), "night");
+      assert.equal(await page.$eval("#lock-count", (e) => e.textContent.startsWith("4 colours from night.hex")), true);
+      assert.deepEqual(
+        await page.$$eval('#swatches li input[type="color"]:not([data-field])', (items) => items.map((e) => e.value)),
+        Object.values(roles).map(hex),
+      );
+
+      await page.click("#render");
+      await waitStatus(page, ["rendered"]);
+      const { rgba } = decodePng(await linkBytes(page, 'a[download="rigid_still.png"]'));
+      const allowed = new Set(night.map(String));
+      let drawn = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        if (!rgba[i + 3]) continue;
+        drawn++;
+        assert.ok(allowed.has(String([rgba[i], rgba[i + 1], rgba[i + 2]])), `colour ${rgba.subarray(i, i + 3)} is not in the palette`);
+      }
+      assert.ok(drawn > 0);
+
+      // Saving downloads a file; the page's link to it is read here instead.
+      await page.evaluate(() => {
+        HTMLAnchorElement.prototype.click = () => {};
+      });
+      await page.click("#profile-save");
+      const saved = JSON.parse((await linkBytes(page, 'a[download="night.json"]')).toString());
+      assert.deepEqual(saved, opened);
+      assert.deepEqual(errors, []);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function decodePng(bytes) {
   let at = 8;
   let header = null;

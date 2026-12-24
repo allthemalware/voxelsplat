@@ -36,6 +36,13 @@
 //! - PNG input (`vs_png`): `u32` width, `u32` height, `u32` scale (1 to 64), RGBA.
 //! - palette file (`vs_palette`): the file's bytes; the result is the colours as JSON,
 //!   `[[r,g,b],...]`.
+//! - profile (`vs_profile`): the file's text; the result is its name, variants, models
+//!   and palette files as JSON.
+//! - profile settings (`vs_profile_settings`): JSON with the profile's text, optionally
+//!   a model and a variant, and the colours of each palette file by path; the result is
+//!   the settings as JSON.
+//! - screenshot (`vs_match`): `u32` most colours, `u32` tile size, then the PNG file; the
+//!   result is the pixel size, palette, outline and a profile as JSON.
 
 use std::collections::BTreeMap;
 
@@ -53,6 +60,7 @@ use voxelsplat_core::{
     scene::{VoxelScene, build_voxel_scene_using},
     voxelize::{Voxelization, voxelize},
 };
+use voxelsplat_model::{MatchOptions, Profile, match_art};
 
 /// Most cells one part may span. Lower than the native default because every web
 /// worker holds its own memory and a 32-bit module has 4 GiB at most.
@@ -187,6 +195,12 @@ impl<'a> Reader<'a> {
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect())
+    }
+
+    fn rest(&mut self) -> &'a [u8] {
+        let rest = &self.bytes[self.at..];
+        self.at = self.bytes.len();
+        rest
     }
 
     fn image(&mut self, width: u32, height: u32) -> Result<Image, String> {
@@ -510,6 +524,86 @@ pub fn palette(bytes: &[u8]) -> Result<Vec<u8>, String> {
     out.finish()
 }
 
+fn json_buffer(value: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    let mut out = Writer::new(text.len());
+    out.raw(text.as_bytes());
+    out.finish()
+}
+
+/// A profile's name, variants, models and palette files as JSON.
+pub fn profile_info(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "profile: the file is not UTF-8 text")?;
+    let profile = Profile::from_json(text).map_err(|e| e.to_string())?;
+    let models: Vec<serde_json::Value> = profile
+        .models()
+        .into_iter()
+        .map(|m| serde_json::json!({"name": m.name, "file": m.file}))
+        .collect();
+    json_buffer(&serde_json::json!({
+        "name": profile.name(),
+        "variants": profile.variants(),
+        "models": models,
+        "palettes": profile.palette_files(),
+    }))
+}
+
+/// The request of `profile_settings`: the profile's text, which model and variant, and
+/// the colours of each palette file by the path the profile writes.
+#[derive(Deserialize)]
+struct ProfileRequest {
+    profile: String,
+    model: Option<String>,
+    variant: Option<String>,
+    #[serde(default)]
+    palettes: BTreeMap<String, Vec<[u8; 3]>>,
+}
+
+/// The settings a profile gives one model in one variant, or its own when no model is
+/// named, as JSON.
+pub fn profile_settings(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let request: ProfileRequest =
+        serde_json::from_slice(bytes).map_err(|e| format!("profile request: {e}"))?;
+    let profile = Profile::from_json(&request.profile).map_err(|e| e.to_string())?;
+    // A palette file is read from the colours the page already holds, written as `.hex`.
+    let read = |path: &str| {
+        request.palettes.get(path).map(|colours| {
+            colours
+                .iter()
+                .map(|c| format!("{:02x}{:02x}{:02x}\n", c[0], c[1], c[2]))
+                .collect::<String>()
+                .into_bytes()
+        })
+    };
+    let variant = request.variant.as_deref();
+    let settings = match request.model.as_deref() {
+        Some(model) => profile.settings(model, variant, &read),
+        None => profile.own_settings(variant, &read),
+    }
+    .map_err(|e| e.to_string())?;
+    json_buffer(&serde_json::to_value(&settings).map_err(|e| e.to_string())?)
+}
+
+/// Reads a PNG screenshot: `u32` most colours, `u32` tile size in art pixels, then the
+/// file. The result is the pixel size, palette, outline and a profile as JSON.
+pub fn match_screenshot(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut input = Reader::new(bytes);
+    let colours = input.u32()? as usize;
+    let tile = input.u32()?;
+    let rest = input.rest();
+    let image = png_io::decode(rest).map_err(|e| format!("not a readable PNG: {e}"))?;
+    let options = MatchOptions { colours, tile };
+    let found = match_art(&[image], &options).map_err(|e| e.to_string())?;
+    let palette: Vec<[u8; 3]> = found.palette.iter().map(|e| e.rgb).collect();
+    json_buffer(&serde_json::json!({
+        "pixelSize": found.pixel_size,
+        "palette": palette,
+        "exact": found.exact,
+        "outline": found.outline,
+        "profile": found.profile("Game", &options),
+    }))
+}
+
 /// Versions and limits as JSON: the crate, the scene format it writes, the most cells
 /// one part may span and the largest image it draws or packs.
 pub fn info() -> Result<Vec<u8>, String> {
@@ -534,7 +628,9 @@ mod exports {
 
     use voxelsplat_core::render::DepthRange;
 
-    use super::{Engine, info, pack, palette, png};
+    use super::{
+        Engine, info, match_screenshot, pack, palette, png, profile_info, profile_settings,
+    };
 
     thread_local! {
         static ENGINE: RefCell<Engine> = RefCell::new(Engine::default());
@@ -684,6 +780,21 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn vs_palette(ptr: *const u8, len: usize) -> *mut u8 {
         buffer(palette(input(ptr, len)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_profile(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(profile_info(input(ptr, len)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_profile_settings(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(profile_settings(input(ptr, len)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn vs_match(ptr: *const u8, len: usize) -> *mut u8 {
+        buffer(match_screenshot(input(ptr, len)))
     }
 }
 
@@ -996,6 +1107,85 @@ mod tests {
         let out = palette(b"#1a1c2c\n5d275d\n").unwrap();
         assert_eq!(&out[4..], b"[[26,28,44],[93,39,93]]");
         assert!(palette(b"no colours here").unwrap_err().contains("line 1"));
+    }
+
+    const PROFILE: &str = r#"{"profile":1,"name":"game","models":[{"file":"a.glb","settings":{"size":4}}],"palette":"pal/day.hex","variants":{"night":{"settings":{"voxels_per_tile":8}}}}"#;
+
+    fn json(out: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(&out[4..]).unwrap()
+    }
+
+    #[test]
+    fn profiles_list_their_models_and_palettes() {
+        let value = json(&profile_info(PROFILE.as_bytes()).unwrap());
+        assert_eq!(value["name"], "game");
+        assert_eq!(value["variants"], serde_json::json!(["night"]));
+        assert_eq!(value["models"][0]["file"], "a.glb");
+        assert_eq!(value["models"][0]["name"], "a");
+        assert_eq!(value["palettes"], serde_json::json!(["pal/day.hex"]));
+        assert!(profile_info(b"{").unwrap_err().contains("profile"));
+    }
+
+    #[test]
+    fn profile_settings_read_palettes_from_the_request() {
+        let request = serde_json::json!({
+            "profile": PROFILE,
+            "model": "a",
+            "variant": "night",
+            "palettes": {"pal/day.hex": [[26, 28, 44], [93, 39, 93]]},
+        });
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let value = json(&profile_settings(&bytes).unwrap());
+        assert_eq!(value["size"], 4.0);
+        assert_eq!(value["voxels_per_tile"], 8);
+        assert_eq!(
+            value["render"]["palette_lock"]["colors"],
+            serde_json::json!([[26, 28, 44], [93, 39, 93]])
+        );
+
+        let request = serde_json::json!({"profile": PROFILE, "model": "a"});
+        let error = profile_settings(&serde_json::to_vec(&request).unwrap()).unwrap_err();
+        assert!(error.contains("pal/day.hex"), "{error}");
+
+        let request = serde_json::json!({"profile": PROFILE, "model": "b"});
+        assert!(profile_settings(&serde_json::to_vec(&request).unwrap()).is_err());
+
+        let request = serde_json::json!({
+            "profile": r#"{"profile":1,"models":[],"settings":{"size":2}}"#,
+        });
+        let value = json(&profile_settings(&serde_json::to_vec(&request).unwrap()).unwrap());
+        assert_eq!(value["size"], 2.0);
+    }
+
+    #[test]
+    fn screenshots_are_matched() {
+        let mut rgba = Vec::new();
+        for i in 0..64 * 64 {
+            let on = (i % 64 / 4 + i / 64 / 4) % 2 == 0;
+            rgba.extend_from_slice(if on {
+                &[200, 40, 40, 255]
+            } else {
+                &[30, 30, 90, 255]
+            });
+        }
+        let png = png_io::encode(&Image {
+            width: 64,
+            height: 64,
+            rgba,
+        })
+        .unwrap();
+        let mut input = Vec::new();
+        input.extend_from_slice(&32u32.to_le_bytes());
+        input.extend_from_slice(&16u32.to_le_bytes());
+        input.extend_from_slice(&png);
+        let value = json(&match_screenshot(&input).unwrap());
+        assert_eq!(value["pixelSize"], 4);
+        assert_eq!(value["palette"].as_array().unwrap().len(), 2);
+        assert!(value["profile"]["models"].is_array());
+
+        let mut bad = input[..8].to_vec();
+        bad.extend_from_slice(&[1, 2, 3]);
+        assert!(match_screenshot(&bad).unwrap_err().contains("PNG"));
     }
 
     #[test]

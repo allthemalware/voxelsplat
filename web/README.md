@@ -44,6 +44,22 @@ pixels as the Blender extension and the command-line tool.
    props. **Limit colours** loads a palette file (`.hex`, `.gpl`, `.pal` or a PNG) and
    draws every sprite in only those colours, optionally dithered; a file that cannot be
    read shows its error and keeps the palette already loaded.
+   The **Game** group, which works before a model is open, takes a game's look:
+   **Open profile** reads a profile `.json` with the palette files it names (choose them
+   together, or the page says which are missing and waits for them), lets you pick the
+   variant and model, and sets the form; settings the page can't show are listed
+   in one message. **Save profile** downloads the settings as `<name>.json`, which
+   `voxelsplat-cli build` renders to the same look. A profile you opened is saved with
+   only what you changed since: what concerns the model, or what its entry already sets,
+   goes to that entry, the rest to the whole game, and with a variant chosen all of it to
+   that variant. Choosing another variant or entry sets the form from the file
+   again, so save first. A profile has one camera, so angles that need another are named
+   and left out. **Match a screenshot** reads a PNG of the game as
+   [`voxelsplat-cli match`](../docs/match.md) does: it sets Tile px and Voxels per tile
+   to the tile size you give (16 by default), Splat px to 1, the outline, and the colours
+   to draw in, and shows the pixel size it found. The screenshot becomes the preview's
+   **screenshot** backdrop, drawn behind the sprite at the same pixel size; drag in the
+   preview to move it.
 7. **Render sprite sheet** draws every frame on all CPU cores and offers the
    sheets, a JSON sidecar, a ZIP of everything, and the frame scenes for the CLI.
 
@@ -117,9 +133,12 @@ builds `dist/` and runs:
 - `pipeline.test.mjs`: models built in code (`test/models.mjs`) go through loading,
   fitting, posing, colour grouping and rendering, without a browser;
 - `zip.test.mjs`: the archive writer;
+- `profile.test.mjs`: the settings save as a profile and a profile loads back as
+  settings, and a screenshot is read;
 - `browser.test.mjs`: the built page in a headless Chromium-family browser loads
   a model, renders sheets with every pass, and the scene files it writes give the
-  same sheets from the native CLI. It is skipped when no browser is found; set
+  same sheets from the native CLI; a profile opened with its palette file sets the
+  form, gives a sheet in the palette's colours and saves back as it was. It is skipped when no browser is found; set
   `VOXELSPLAT_BROWSER` to a browser's path to choose one.
 
 ## Layout
@@ -135,7 +154,8 @@ builds `dist/` and runs:
 | `src/scene.js` | Builds scene JSON in voxelsplat's format. |
 | `src/sheet.js` | File names, the sidecar and the CLI note. |
 | `src/pool.js`, `src/worker.js`, `src/jobs.js` | Web Workers, each with its own renderer. |
-| `src/engine.js` | The JavaScript side of the WebAssembly renderer. |
+| `src/engine.js` | The JavaScript side of the WebAssembly renderer, including reading profiles and screenshots. |
+| `src/profile.js` | The page's settings as a game profile and back. |
 | `src/viewer.js` | The 3D view. |
 | `src/zip.js` | Writes ZIP archives. |
 | `build.mjs`, `serve.mjs` | Build `dist/` and serve it locally. |

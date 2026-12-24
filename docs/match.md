@@ -23,3 +23,5 @@ game's tiles in art pixels. One splat becomes one art pixel. The camera is not g
 
 Give several images to read them together. Crop out menus and text first, since their colours count too.
 Without `-o` the profile is printed. An existing file is never replaced.
+
+The [web page](../web/README.md) reads a screenshot too and shows the sprite in front of it.

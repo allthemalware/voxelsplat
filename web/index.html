@@ -41,10 +41,12 @@
               <option value="checker">checker</option>
               <option value="dark">dark</option>
               <option value="light">light</option>
+              <option value="shot" disabled>screenshot</option>
             </select></label>
           </span>
         </figcaption>
         <div class="screen checker" id="preview-box">
+          <canvas id="shot-view" class="shot-view" width="1" height="1" hidden></canvas>
           <canvas id="preview" width="1" height="1"></canvas>
           <label class="empty" id="preview-empty" for="files"><span><b>▸ choose a model</b><br>or drop it anywhere on the page</span></label>
         </div>
@@ -80,6 +82,24 @@
   </main>
 
   <form class="panel" id="controls" autocomplete="off" aria-label="Settings">
+    <fieldset id="game">
+      <legend>Game</legend>
+      <div class="presets">
+        <label class="file" title="A game profile .json, with the palette files it names">Open profile<input type="file" id="profile-file" accept=".json,.hex,.gpl,.pal,.png" multiple></label>
+        <label class="file" title="A screenshot of the game, as a PNG">Match a screenshot<input type="file" id="shot-file" accept=".png"></label>
+        <button type="button" id="profile-save" title="Downloads these settings as a game profile for voxelsplat-cli build">Save profile</button>
+      </div>
+      <div class="row">
+        <label title="The game's name, which also names the saved file">Name <input type="text" id="game-name" value="game" autocomplete="off"></label>
+        <label title="The size of one tile in your game's art, in its own pixels">Game tile px <input type="number" id="shot-tile" min="1" max="256" step="1" value="16"></label>
+      </div>
+      <div class="row">
+        <label hidden title="Changes you save go to this variant">Variant <select id="profile-variant"></select></label>
+        <label hidden title="The profile's entry for the model you load">Model entry <select id="profile-model"></select></label>
+      </div>
+      <p class="hint" id="shot-info" hidden></p>
+    </fieldset>
+
     <section aria-labelledby="h-model">
       <h2 id="h-model">Model</h2>
       <label class="drop" id="drop">

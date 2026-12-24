@@ -85,3 +85,5 @@ voxelsplat-cli build <game.json> -o <dir> [--variant <name>]... [--model <name>]
 Without variants the sheets go straight into `<dir>`. With variants, each gets a folder named after it.
 `--variant` and `--model` limit the build to those named. Every model and palette is read
 and checked before the first file is written.
+
+The [web page](../web/README.md) opens and saves profiles too, so a look made there builds the same here.

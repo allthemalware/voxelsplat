@@ -87,7 +87,7 @@ The goal is a tool anyone can use to make art in this style, not only for one ga
 - A **Blender extension** (4.2 or newer): model and animate rigid parts with a few naming conventions, then preview the current frame or export a PNG or sprite sheet.
 - A **deterministic Rust renderer** that writes PNG sprite sheets, metadata and auxiliary maps (normal, depth, part ID, emission, specular). The same input gives the same bytes on every machine and thread count.
 - A **command-line tool** and a **C interface** around that renderer.
-- A **[web page](https://allthemalware.github.io/voxelsplat/)** that turns an animated glTF, FBX or OBJ model into sprite sheets without Blender. It runs the same renderer, compiled to WebAssembly, entirely in the browser (see [web/README.md](web/README.md)). It offers eight top-down directions, depth sorting and a palette file to limit the colours to.
+- A **[web page](https://allthemalware.github.io/voxelsplat/)** that turns an animated glTF, FBX or OBJ model into sprite sheets without Blender. It runs the same renderer, compiled to WebAssembly, entirely in the browser (see [web/README.md](web/README.md)). It offers eight top-down directions, depth sorting and a palette file to limit the colours to. It also opens and saves game profiles and reads a screenshot of the game, showing the sprite in front of it.
 
 A live preview window and a faster GPU preview inside Blender are planned; see [PLAN.md](PLAN.md).
 
@@ -118,6 +118,8 @@ cd web && npm ci && npm run build && npm run serve   # http://127.0.0.1:8080
 Drop a model on the page, pick a clip and render. The page offers the sprite
 sheets with every pass, a sidecar JSON in the Blender extension's sheet format,
 and the frame scenes, which the CLI turns into the same sheets byte for byte.
+Open a game's profile or a screenshot of it first and the sprite is previewed in the
+game's look; **Save profile** writes a profile that `voxelsplat-cli build` renders the same way.
 `web/dist/` is a static site that can be copied to any web host.
 
 ## From a model file, without Blender

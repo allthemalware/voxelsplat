@@ -143,6 +143,11 @@ h2, legend {
 .checker { background: repeating-conic-gradient(#151a10 0 25%, #0d100b 0 50%) 0 0 / 16px 16px; }
 .dark { background: var(--ui-bg); }
 .light { background: #d3d8c0; }
+/* A screenshot behind the sprite, which is dragged to move it. */
+.shot { background: var(--ui-bg); cursor: grab; touch-action: none; }
+.screen canvas.shot-view { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; }
+.screen canvas[hidden] { display: none; }
+.screen #preview { position: relative; }
 
 .model-box { padding: 0; overflow: hidden; background: radial-gradient(circle at 50% 35%, #161c11, var(--ui-bg) 70%); }
 /* The 3D view fills its screen, whose size the screen rules set. */

@@ -30,7 +30,7 @@ const THREE_FILES = [
   "examples/jsm/libs/draco/README.md",
 ];
 const PAGE_FILES = ["index.html", "src/style.css", "src/app.js", "src/colours.js", "src/engine.js", "src/jobs.js",
-  "src/model.js", "src/pool.js", "src/project.js", "src/sampler.js", "src/scene.js", "src/sheet.js",
+  "src/model.js", "src/pool.js", "src/profile.js", "src/project.js", "src/sampler.js", "src/scene.js", "src/sheet.js",
   "src/viewer.js", "src/worker.js", "src/zip.js"];
 
 function copy(from, to) {
