@@ -47,6 +47,7 @@ def set_platforms(manifest, tag):
 
 
 def package_files():
+    yield ROOT / "LICENSE", "LICENSE"
     for path in sorted(PACKAGE.rglob("*")):
         relative = path.relative_to(PACKAGE)
         if path.is_file() and not EXCLUDED_DIRS.intersection(relative.parts) and path.suffix not in EXCLUDED_SUFFIXES:
