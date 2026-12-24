@@ -67,7 +67,7 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
      frost spark blood candle_amber moss_green water_blue emissive style`);
   3. weighted k-means over the colours of the remaining triangles (base colour times the
      texture at the triangle's UV centre times vertex colour, weighted by area), into
-     `colour_count` entries (1 to 24), heaviest first. Entry `i` takes the role
+     `colour_count` entries (1 to 32), heaviest first. Entry `i` takes the role
      `colours[i]`, or `colour_NN` when missing. A group whose role has no built-in
      colour gets its palette colour in `render.palette`, unless the settings already set
      it.

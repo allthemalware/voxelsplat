@@ -50,7 +50,7 @@ pub enum FitBy {
 pub struct RoleSettings {
     /// Material name to role.
     pub materials: BTreeMap<String, String>,
-    /// How many palette entries the remaining colours group into (1 to 24).
+    /// How many palette entries the remaining colours group into (1 to 32).
     pub colour_count: usize,
     /// Role names for the palette entries by index, heaviest first; missing ones are
     /// `colour_01`, `colour_02` and so on.
@@ -213,8 +213,8 @@ impl ModelSettings {
         if !(1..=64).contains(&self.scale) {
             return Err(bad("scale must be between 1 and 64"));
         }
-        if !(1..=24).contains(&self.roles.colour_count) {
-            return Err(bad("roles.colour_count must be between 1 and 24"));
+        if !(1..=32).contains(&self.roles.colour_count) {
+            return Err(bad("roles.colour_count must be between 1 and 32"));
         }
         if self.views.is_empty() {
             return Err(bad("views must list at least one camera rotation"));
