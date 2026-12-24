@@ -6,6 +6,8 @@
 //! stays put while it moves. A skinned or morphing part is posed every frame and
 //! voxelized in scene space.
 
+use std::collections::BTreeMap;
+
 use voxelsplat_contract::{Grid, Part, Scene, TriMesh};
 
 use crate::error::ModelError;
@@ -166,6 +168,25 @@ pub(crate) struct Run {
     pub fps: f64,
     pub frames: Vec<Vec<PartFrame>>,
     pub baked: Vec<Baked>,
+    /// Named points: their scene-space position in every frame.
+    pub points: Vec<(String, Vec<[f64; 3]>)>,
+    /// Moments of the clip, in the order of their times.
+    pub events: Vec<RunEvent>,
+}
+
+/// A named moment of a clip and the frame that shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RunEvent {
+    pub name: String,
+    pub time: f64,
+    pub frame: usize,
+}
+
+/// A point resolved to the node it follows and its offset in that node's space.
+struct PointPlan {
+    name: String,
+    node: usize,
+    offset: [f64; 3],
 }
 
 pub(crate) const STILL: &str = "still";
@@ -233,11 +254,22 @@ pub(crate) fn sample_run(
         .filter(|_| options.in_place)
         .and_then(|c| model.motion(c));
 
+    let plans = point_plans(model, settings)?;
+    let events = clip_events(model, clip, clip_name, &options, &times)?;
+    let mut points: Vec<(String, Vec<[f64; 3]>)> = plans
+        .iter()
+        .map(|p| (p.name.clone(), Vec::with_capacity(times.len())))
+        .collect();
+
     let mut bakes: Vec<Vec<Bake>> = model.parts.iter().map(|_| Vec::new()).collect();
     let mut baked: Vec<Baked> = Vec::new();
     let mut frames = Vec::with_capacity(times.len());
     for &time in &times {
         let pose = model.pose(clip, time, motion.as_ref());
+        for (plan, (_, track)) in plans.iter().zip(points.iter_mut()) {
+            let world = math::mul(&fit.matrix, &pose.world[plan.node]);
+            track.push(math::transform_point(&world, plan.offset));
+        }
         let mut parts = Vec::with_capacity(model.parts.len());
         for (index, part) in model.parts.iter().enumerate() {
             parts.push(if part.deformed {
@@ -273,7 +305,130 @@ pub(crate) fn sample_run(
         fps,
         frames,
         baked,
+        points,
+        events,
     })
+}
+
+/// The points to follow: the model's own, then the settings' on top of them.
+fn point_plans(model: &Model, settings: &ModelSettings) -> Result<Vec<PointPlan>, ModelError> {
+    let mut wanted: BTreeMap<String, (Option<usize>, String, [f64; 3])> = BTreeMap::new();
+    for (name, &node) in &model.points {
+        let label = model.nodes[node].name.clone().unwrap_or_default();
+        wanted.insert(name.clone(), (Some(node), label, [0.0; 3]));
+    }
+    for (name, point) in &settings.points {
+        match point {
+            None => {
+                wanted.remove(name);
+            }
+            Some(p) => {
+                wanted.insert(name.clone(), (None, p.node.clone(), p.offset));
+            }
+        }
+    }
+    let mut plans = Vec::with_capacity(wanted.len());
+    for (name, (node, label, offset)) in wanted {
+        let node = match node.or_else(|| model.find_node(&label)) {
+            Some(node) => node,
+            None => {
+                let names = model.node_names();
+                let shown: Vec<String> = names.iter().take(30).map(|n| format!("{n:?}")).collect();
+                let more = names.len().saturating_sub(30);
+                return Err(ModelError::Settings(format!(
+                    "the point {name:?} follows the node {label:?}, which the model does not have; its nodes are: {}{}",
+                    if shown.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        shown.join(", ")
+                    },
+                    if more > 0 {
+                        format!(" and {more} more")
+                    } else {
+                        String::new()
+                    }
+                )));
+            }
+        };
+        plans.push(PointPlan { name, node, offset });
+    }
+    Ok(plans)
+}
+
+/// The clip's events (the model's, then the settings' on top), each with the frame that
+/// shows it, in the order of their times.
+fn clip_events(
+    model: &Model,
+    clip: Option<usize>,
+    clip_name: &str,
+    options: &ClipSettings,
+    times: &[f64],
+) -> Result<Vec<RunEvent>, ModelError> {
+    let mut wanted: BTreeMap<String, f64> = clip
+        .map(|c| model.clips[c].events.clone())
+        .unwrap_or_default();
+    for (name, time) in &options.events {
+        match time {
+            Some(t) => {
+                wanted.insert(name.clone(), *t);
+            }
+            None => {
+                wanted.remove(name);
+            }
+        }
+    }
+    let length = clip.map_or(0.0, |c| model.clips[c].duration);
+    let mut events = Vec::with_capacity(wanted.len());
+    for (name, time) in wanted {
+        if !(0.0..=length).contains(&time) {
+            return Err(ModelError::Settings(format!(
+                "the event {name:?} of the clip {clip_name:?} is at {time} s, which is outside the clip, \
+                 which lasts {length} s; use a time from 0 to {length}"
+            )));
+        }
+        let frame = times.iter().rposition(|&t| t <= time + 1e-9).unwrap_or(0);
+        events.push(RunEvent { name, time, frame });
+    }
+    events.sort_by(|a, b| a.time.total_cmp(&b.time).then_with(|| a.name.cmp(&b.name)));
+    Ok(events)
+}
+
+impl Model {
+    /// The first node of the default scene with this name.
+    pub(crate) fn find_node(&self, name: &str) -> Option<usize> {
+        self.order
+            .iter()
+            .copied()
+            .find(|&i| self.nodes[i].name.as_deref() == Some(name))
+    }
+
+    /// Names of the default scene's named nodes, in scene order.
+    pub(crate) fn node_names(&self) -> Vec<&str> {
+        self.order
+            .iter()
+            .filter_map(|&i| self.nodes[i].name.as_deref())
+            .collect()
+    }
+}
+
+/// The hit box a part belongs to: the settings' choice, else the model's, else `strike`
+/// for a part that strikes and `body` for any other. `None` for no box.
+pub(crate) fn part_box(part: &PartDef, settings: &ModelSettings) -> Option<String> {
+    let chosen = settings
+        .parts
+        .get(&part.id)
+        .into_iter()
+        .chain(part.node_names.iter().filter_map(|n| settings.parts.get(n)))
+        .find_map(|p| p.box_name.clone())
+        .or_else(|| part.box_name.clone())
+        .unwrap_or_else(|| {
+            if part_strike(part, settings) {
+                "strike".to_owned()
+            } else {
+                "body".to_owned()
+            }
+        });
+    (!chosen.is_empty()).then_some(chosen)
 }
 
 fn rigid(

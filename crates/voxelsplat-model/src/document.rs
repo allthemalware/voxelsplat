@@ -173,6 +173,7 @@ pub(crate) struct SkinDef {
 #[serde(default)]
 pub(crate) struct AnimationDef {
     pub name: Option<String>,
+    pub extras: Option<Value>,
     pub channels: Vec<ChannelDef>,
     pub samplers: Vec<AnimSamplerDef>,
 }

@@ -1,7 +1,10 @@
 //! A summary of a loaded model, for deciding its settings.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
+use crate::frames::part_box;
 use crate::model::Model;
 use crate::roles::{builtin_role, plan};
 use crate::settings::ModelSettings;
@@ -11,6 +14,9 @@ pub struct ClipInfo {
     pub name: String,
     /// Length in seconds.
     pub duration: f64,
+    /// Moments the model's animation names, in seconds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +30,10 @@ pub struct PartInfo {
     pub triangles: usize,
     /// The node's extras mark it as striking.
     pub strike: bool,
+    /// The hit box the part belongs to at default settings; none when the model's extras
+    /// give it an empty name.
+    #[serde(rename = "box")]
+    pub box_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +64,11 @@ pub struct BoundsInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelInfo {
     pub name: String,
+    /// The named nodes of the default scene, in scene order: what a point can follow.
+    pub nodes: Vec<String>,
+    /// Points the model names, with the node each follows.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub points: BTreeMap<String, String>,
     pub clips: Vec<ClipInfo>,
     pub parts: Vec<PartInfo>,
     pub materials: Vec<MaterialInfo>,
@@ -70,12 +85,24 @@ impl Model {
         let roles = plan(self, &settings.roles);
         ModelInfo {
             name: self.name.clone(),
+            nodes: self.node_names().into_iter().map(str::to_owned).collect(),
+            points: self
+                .points
+                .iter()
+                .map(|(name, &node)| {
+                    (
+                        name.clone(),
+                        self.nodes[node].name.clone().unwrap_or_default(),
+                    )
+                })
+                .collect(),
             clips: self
                 .clips
                 .iter()
                 .map(|c| ClipInfo {
                     name: c.name.clone(),
                     duration: c.duration,
+                    events: c.events.clone(),
                 })
                 .collect(),
             parts: self
@@ -97,6 +124,7 @@ impl Model {
                         materials,
                         triangles: p.triangles.len() / 3,
                         strike: p.strike,
+                        box_name: part_box(p, &settings),
                     }
                 })
                 .collect(),

@@ -417,6 +417,49 @@ pub fn depth_range(
     Ok(range_of(&gather(scene, settings)?))
 }
 
+/// Where scene points land in a render, as `[x, y, z]` in pixels from the scene origin:
+/// `x` to the right, `y` down, and `z` how far the point is in front of the origin, along
+/// the ground towards the viewer (for the top camera: how high it is). It is measured
+/// before `scale`, and the origin of a [`Frame`] is the position of `[0, 0]`.
+pub fn place_points(points: &[Vec3], settings: &RenderSettings) -> Vec<[f64; 3]> {
+    let projector = Projector::new(settings.camera, settings.tile_px);
+    let towards = projector.towards_viewer();
+    let tile = projector.tile_px();
+    points
+        .iter()
+        .map(|&p| {
+            let rotated = projector.rotate(p);
+            let (x, y) = projector.project(rotated);
+            [x, y, dot(rotated, towards) * tile]
+        })
+        .collect()
+}
+
+/// The smallest rectangle around the splats of each part of a render, as
+/// `[x, y, width, height]` in pixels from the scene origin, or `None` for a part with no
+/// splat. It leaves out halos and counts splats that other parts hide.
+pub fn part_bounds(
+    scene: &VoxelScene,
+    settings: &RenderSettings,
+) -> Result<Vec<Option<[i64; 4]>>, RenderError> {
+    let s = i64::from(settings.splat_px);
+    let mut bounds = vec![None; scene.parts.len()];
+    for (_, index, splats) in gather(scene, settings)? {
+        let mut found: Option<[i64; 4]> = None;
+        for sp in &splats {
+            let [x0, y0, x1, y1] = found.unwrap_or([sp.x, sp.y, sp.x + s, sp.y + s]);
+            found = Some([
+                x0.min(sp.x),
+                y0.min(sp.y),
+                x1.max(sp.x + s),
+                y1.max(sp.y + s),
+            ]);
+        }
+        bounds[index] = found.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0]);
+    }
+    Ok(bounds)
+}
+
 fn range_of(parts: &[(f64, usize, Vec<Splat>)]) -> Option<DepthRange> {
     parts
         .iter()
@@ -1844,6 +1887,90 @@ mod tests {
         settings.part_outlines.insert("ram".to_owned(), None);
         let a = render_passes(&built, &settings).unwrap();
         assert_eq!(a, render_passes(&built, &settings).unwrap());
+    }
+
+    fn near(got: [f64; 3], want: [f64; 3]) {
+        assert!(
+            got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{got:?} is not {want:?}"
+        );
+    }
+
+    #[test]
+    fn points_are_placed_by_an_iso_camera() {
+        let settings = RenderSettings {
+            tile_px: 32,
+            ..RenderSettings::default()
+        };
+        let placed = place_points(&[[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], &settings);
+        near(placed[0], [0.0; 3]);
+        // One tile to the front is half a diamond across and a quarter down, and as far
+        // towards the viewer as to the right.
+        near(placed[1], [16.0, 8.0, 16.0]);
+        // Height alone brings nothing nearer.
+        near(placed[2], [0.0, -16.0 / (2.0_f64 / 3.0).sqrt(), 0.0]);
+    }
+
+    #[test]
+    fn points_are_placed_by_a_tilt_camera_and_turn_with_the_view() {
+        let mut settings = RenderSettings {
+            tile_px: 16,
+            ..RenderSettings::default()
+        };
+        settings.camera.kind = CameraKind::Tilt;
+        settings.camera.ground = Some(0.6);
+        settings.camera.height = Some(0.8);
+        near(
+            place_points(&[[0.125, 0.25, 0.6]], &settings)[0],
+            [4.0, -6.48, 2.0],
+        );
+        // A quarter turn counter-clockwise takes (x, y) to (-y, x).
+        settings.camera.rotation_steps = 1;
+        near(
+            place_points(&[[0.125, 0.25, 0.6]], &settings)[0],
+            [2.0, 16.0 * (0.6 * -0.25 - 0.48), -4.0],
+        );
+    }
+
+    #[test]
+    fn bounds_cover_a_part_that_another_part_hides() {
+        let mut scene = cube_scene();
+        let mut front = scene.parts[0].clone();
+        front.id = "front".to_owned();
+        scene.parts.push(front);
+        let mut nothing = scene.parts[0].clone();
+        nothing.id = "nothing".to_owned();
+        nothing.mesh = voxelsplat_contract::TriMesh::default();
+        scene.parts.push(nothing);
+        let settings = RenderSettings {
+            outline: None,
+            ..RenderSettings::default()
+        };
+        let built = build_voxel_scene(&scene).unwrap();
+        let bounds = part_bounds(&built, &settings).unwrap();
+        assert_eq!(bounds.len(), 3);
+        // The second part draws over the first, which still has the same box.
+        assert!(bounds[0].is_some());
+        assert_eq!(bounds[0], bounds[1]);
+        assert_eq!(bounds[2], None);
+        // Without halos or padding the box is the image, placed by the origin.
+        let passes = render_passes(&built, &settings).unwrap();
+        let pad = i64::from(settings.padding_px);
+        let [x, y, w, h] = bounds[0].unwrap();
+        assert_eq!(
+            [w + 2 * pad, h + 2 * pad],
+            [
+                i64::from(passes.color.width),
+                i64::from(passes.color.height)
+            ]
+        );
+        assert_eq!(
+            [
+                i64::from(passes.origin[0]) + x,
+                i64::from(passes.origin[1]) + y
+            ],
+            [pad, pad]
+        );
     }
 
     #[test]

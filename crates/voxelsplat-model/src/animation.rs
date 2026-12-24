@@ -35,6 +35,8 @@ pub struct Clip {
     pub name: String,
     pub duration: f64,
     pub channels: Vec<Channel>,
+    /// Named moments in seconds, from the animation's extras.
+    pub events: std::collections::BTreeMap<String, f64>,
 }
 
 impl Channel {

@@ -12,11 +12,13 @@ voxelsplat-cli model-info <model.glb|.gltf>
 voxelsplat-cli model <model.glb|.gltf> --settings <s.json> -o <dir> [--threads N] [--scenes <dir>]
 ```
 
-`model-info` prints JSON: the clips (name, duration), the parts (id, node name, skinned,
-morphing, materials, triangle count, strike), the materials (name, base colour in sRGB,
+`model-info` prints JSON: the named nodes, the points the model names, the clips (name,
+duration, the events the model names), the parts (id, node name, skinned,
+morphing, materials, triangle count, strike, hit box), the materials (name, base colour in sRGB,
 textured, the built-in role the name stands for), the default 8-entry colour palette
 (sRGB colour and area share) of the colours no role names, and the bounds in tiles after
-facing and fit at default settings.
+facing and fit at default settings. The nodes, points, events and boxes are described in
+[game-data.md](game-data.md).
 
 `model` writes, per clip, `<base>.png`, `<base>_<pass>.png` for each requested pass
 (`_normal`, `_depth`, `_id`, `_emission`) and `<base>.json`. `<base>` is
@@ -42,8 +44,11 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
     "colour_count": 8,
     "colours": ["bone", "rust"]
   },
-  "parts": {"Blade": {"strike": true}},
-  "clips": [{"name": "fire", "fps": 12, "loop": false, "in_place": false, "max_frames": 240}],
+  "parts": {"Blade": {"strike": true}, "Shield": {"box": "shield"}},
+  "points": {"muzzle": {"node": "Staff", "offset": [0, 1.2, 0]}, "hand": "Hand"},
+  "boxes": true,
+  "clips": [{"name": "fire", "fps": 12, "loop": false, "in_place": false, "max_frames": 240,
+             "events": {"release": 0.42}}],
   "views": [0, 1, 2, 3],
   "directions": 0,
   "scale": 1,
@@ -72,12 +77,21 @@ All fields are optional; unknown fields are ignored. Defaults match the web page
      colour gets its palette colour in `render.palette`, unless the settings already set
      it.
 - `parts`: by node name (or part ID). `strike` marks an impact part. Node extras
-  `{"voxelsplat": {"strike": true}}` do the same from the model file.
+  `{"voxelsplat": {"strike": true}}` do the same from the model file. `box` names the hit
+  box the part belongs to (see `boxes`); an empty name leaves it in none.
+- `points`: named places that follow a node, written to the sheet's JSON file for every
+  frame. A name maps to a node name, or to `{"node": ..., "offset": [x, y, z]}` with the
+  offset in the node's own axes and units; `null` takes away a point the model names. A node
+  the model does not have is an error that lists its nodes.
+- `boxes`: `true` adds the hit boxes of every frame to the JSON file. Off by default.
+  [game-data.md](game-data.md) describes points, events and boxes.
 - `clips`: options per clip. Omitted or empty renders every clip at defaults
   (12 fps, looping, in place, at most 240 frames). A model without animation renders one
   frame as clip `still`. An unknown clip name is an error that lists the clips. A looping
   clip leaves out the last frame, which repeats the first; `in_place` removes the
-  sideways travel of the shallowest moving node, keeping its height.
+  sideways travel of the shallowest moving node, keeping its height. `events` maps a name
+  to a time in seconds from the clip's start, or to `null` to take away an event the model
+  names; a time outside the clip is an error.
 - `views`: camera `rotation_steps`, one sheet row per entry. The sheet has one column per
   frame.
 - `directions`: 0 (the default), 4, 8 or 16. With 0, `views` are quarter turns as above. With
@@ -124,6 +138,10 @@ Export glTF (binary) with animation enabled.
   settings. Other materials are grouped by colour.
 - Put `{"voxelsplat": {"strike": true}}` in an object's custom properties; the exporter
   writes custom properties to node extras (enable "Custom Properties").
+- Name a point with `{"voxelsplat": {"point": "hand"}}` on the object it follows (`true`
+  names it like the object), a hit box for a part with `{"voxelsplat": {"box": "shield"}}`,
+  and moments of a clip with `{"voxelsplat": {"events": {"release": 0.42}}}` on the
+  action's animation. The settings win over the model. See [game-data.md](game-data.md).
 - Blender is Z-up with the front along -Y; the glTF exporter's "+Y Up" option converts it
   so a model facing -Y in Blender faces +Z in glTF, the default `facing`. If a model
   turns out sideways in the sheet, set `facing`.

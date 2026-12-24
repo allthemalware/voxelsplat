@@ -22,6 +22,10 @@ pub(crate) struct Node {
     pub scale: [f64; 3],
     pub weights: Vec<f64>,
     pub strike: bool,
+    /// The point named in the node's extras.
+    pub point: Option<String>,
+    /// The hit box named in the node's extras; empty for none.
+    pub box_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,6 +79,8 @@ pub(crate) struct PartDef {
     pub skinned: bool,
     pub morphing: bool,
     pub strike: bool,
+    /// The hit box the nodes' extras name for the part; empty for none.
+    pub box_name: Option<String>,
     pub prims: Vec<PrimRef>,
     pub vertex_count: usize,
     /// Vertex indices into the part's concatenated vertex list, three per triangle.
@@ -96,6 +102,8 @@ pub struct Model {
     pub(crate) materials: Vec<Material>,
     pub(crate) clips: Vec<Clip>,
     pub(crate) parts: Vec<PartDef>,
+    /// Points the model names in its nodes' extras, by name: the node they follow.
+    pub(crate) points: BTreeMap<String, usize>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -189,6 +197,11 @@ impl Model {
                     .and_then(|v| v.get("strike"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let (point, box_name) = game_names(
+                    def.name.as_deref(),
+                    def.extras.as_ref().and_then(|e| e.get("voxelsplat")),
+                    &mut warnings,
+                );
                 Node {
                     name: def.name.clone(),
                     parent: None,
@@ -200,6 +213,8 @@ impl Model {
                     scale: s,
                     weights: def.weights.clone().unwrap_or_default(),
                     strike,
+                    point,
+                    box_name,
                 }
             })
             .collect();
@@ -242,6 +257,22 @@ impl Model {
             }
             order.push(n);
             stack.extend(nodes[n].children.iter().rev());
+        }
+        let mut points: BTreeMap<String, usize> = BTreeMap::new();
+        for &n in &order {
+            let Some(name) = &nodes[n].point else {
+                continue;
+            };
+            match points.get(name) {
+                Some(&first) => warnings.push(format!(
+                    "point {name:?} is also given by node {}, which comes later; the first, {}, counts",
+                    node_label(&nodes[n].name, n),
+                    node_label(&nodes[first].name, first)
+                )),
+                None => {
+                    points.insert(name.clone(), n);
+                }
+            }
         }
 
         // Materials and their textures.
@@ -412,14 +443,17 @@ impl Model {
                 });
             }
             if duration > 0.0 && !channels.is_empty() {
+                let name = def
+                    .name
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| format!("Animation {}", i + 1));
+                let events = clip_events(&name, def.extras.as_ref(), &mut warnings);
                 clips.push(Clip {
-                    name: def
-                        .name
-                        .clone()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| format!("Animation {}", i + 1)),
+                    name,
                     duration,
                     channels,
+                    events,
                 });
             }
         }
@@ -433,6 +467,7 @@ impl Model {
             materials,
             clips,
             parts: Vec::new(),
+            points,
             warnings,
         };
         model.group_parts();
@@ -582,6 +617,7 @@ impl Model {
                 .filter_map(|&m| self.nodes[m].name.clone())
                 .collect();
             let strike = members.iter().any(|&m| self.nodes[m].strike);
+            let box_name = members.iter().find_map(|&m| self.nodes[m].box_name.clone());
             parts.push(PartDef {
                 id,
                 node_name: self.nodes[first].name.clone().unwrap_or_default(),
@@ -590,6 +626,7 @@ impl Model {
                 skinned,
                 morphing,
                 strike,
+                box_name,
                 prims,
                 vertex_count: offset,
                 triangles,
@@ -859,6 +896,95 @@ impl Model {
         }
         out
     }
+}
+
+fn node_label(name: &Option<String>, index: usize) -> String {
+    match name {
+        Some(name) => format!("{name:?}"),
+        None => format!("number {index}"),
+    }
+}
+
+fn value_kind(value: &serde_json::Value) -> &'static str {
+    use serde_json::Value;
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The point and hit box a node's `voxelsplat` extras name. Values of another kind are
+/// left out with a warning.
+fn game_names(
+    node: Option<&str>,
+    extras: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> (Option<String>, Option<String>) {
+    use serde_json::Value;
+    let label = node.map_or_else(|| "(unnamed)".to_owned(), |n| format!("{n:?}"));
+    let point = match extras.and_then(|e| e.get("point")) {
+        None | Some(Value::Bool(false)) => None,
+        Some(Value::String(name)) if !name.is_empty() => Some(name.clone()),
+        Some(Value::Bool(true)) if node.is_some_and(|n| !n.is_empty()) => node.map(str::to_owned),
+        Some(other) => {
+            warnings.push(format!(
+                "node {label}: voxelsplat.point must be a name, or true for a node with a name, not {}",
+                value_kind(other)
+            ));
+            None
+        }
+    };
+    let box_name = match extras.and_then(|e| e.get("box")) {
+        None => None,
+        Some(Value::String(name)) => Some(name.clone()),
+        Some(other) => {
+            warnings.push(format!(
+                "node {label}: voxelsplat.box must be text, not {}",
+                value_kind(other)
+            ));
+            None
+        }
+    };
+    (point, box_name)
+}
+
+/// The events an animation's `voxelsplat` extras name, in seconds. Values of another kind
+/// are left out with a warning.
+fn clip_events(
+    clip: &str,
+    extras: Option<&serde_json::Value>,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, f64> {
+    let mut events = BTreeMap::new();
+    let Some(found) = extras
+        .and_then(|e| e.get("voxelsplat"))
+        .and_then(|v| v.get("events"))
+    else {
+        return events;
+    };
+    let Some(map) = found.as_object() else {
+        warnings.push(format!(
+            "animation {clip:?}: voxelsplat.events must be an object of names and times, not {}",
+            value_kind(found)
+        ));
+        return events;
+    };
+    for (name, value) in map {
+        match value.as_f64() {
+            Some(time) if !name.is_empty() && time.is_finite() => {
+                events.insert(name.clone(), time);
+            }
+            _ => warnings.push(format!(
+                "animation {clip:?}: the event {name:?} needs a name and a time in seconds, not {}",
+                value_kind(value)
+            )),
+        }
+    }
+    events
 }
 
 /// A readable, stable part ID, as the Blender extension makes them.

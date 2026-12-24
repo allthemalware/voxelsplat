@@ -104,6 +104,27 @@ impl Projector {
         }
     }
 
+    /// Pixels that one tile across the view measures. An iso tile is 1/sqrt(2) as wide as
+    /// its diamond.
+    pub fn tile_px(&self) -> f64 {
+        match self.kind {
+            CameraKind::Iso => self.tile * std::f64::consts::FRAC_1_SQRT_2,
+            _ => self.tile,
+        }
+    }
+
+    /// The direction over the ground towards the viewer in rotated space; for the top camera,
+    /// which has none, the way up.
+    pub fn towards_viewer(&self) -> Vec3 {
+        use std::f64::consts::FRAC_1_SQRT_2;
+        match self.kind {
+            CameraKind::Iso => [FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.0],
+            CameraKind::Side => [0.0, -1.0, 0.0],
+            CameraKind::Front | CameraKind::Tilt => [1.0, 0.0, 0.0],
+            CameraKind::Top => [0.0, 0.0, 1.0],
+        }
+    }
+
     /// Larger depth means nearer the camera.
     pub fn depth(&self, p: Vec3) -> f64 {
         let c = self.to_camera();
@@ -233,6 +254,19 @@ mod tests {
             let (_, y2) = p.project(up);
             assert!(x1 > x0 && y2 < y0, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn an_iso_tile_is_narrower_than_its_diamond() {
+        assert_eq!(iso().tile_px(), 32.0 * std::f64::consts::FRAC_1_SQRT_2);
+        let front = Projector::new(
+            Camera {
+                kind: CameraKind::Front,
+                ..Camera::default()
+            },
+            32,
+        );
+        assert_eq!(front.tile_px(), 32.0);
     }
 
     #[test]

@@ -10,14 +10,15 @@ use voxelsplat_core::{
     batch::{SpriteSheet, pack_lines},
     png_io,
     render::{
-        DepthRange, Frame, Image, Passes, depth_range, render_frame, render_passes_with_depth,
+        DepthRange, Frame, Image, Passes, depth_range, part_bounds, place_points, render_frame,
+        render_passes_with_depth,
     },
     scene::{VoxelScene, build_voxel_scene_using},
     voxelize::{DEFAULT_MAX_CELLS, Voxelization, voxelize},
 };
 
 use crate::error::ModelError;
-use crate::frames::{MeshSource, Run, STILL, sample_run, view_settings};
+use crate::frames::{MeshSource, Run, STILL, part_box, sample_run, view_settings};
 use crate::model::{Model, stable_id};
 use crate::settings::{ModelSettings, pass_suffix};
 
@@ -280,7 +281,56 @@ fn render_sheets(
         pack_lines(frames, &lines, &settings.sheet, settings.scale).map_err(render_err)
     };
     let sheet = pack(&colour)?;
-    let sidecar = sidecar(model, settings, clips, &sheet, &base, &passes);
+
+    // Points of every frame, and the boxes when asked for, in the order of the frames.
+    let points: Vec<(String, Vec<[f64; 3]>)> = clips[0]
+        .run
+        .points
+        .iter()
+        .enumerate()
+        .map(|(p, (name, _))| {
+            let track = jobs
+                .iter()
+                .map(|&(c, v, f)| {
+                    let at = clips[c].run.points[p].1[f];
+                    place_points(&[at], &view_render[c][v])[0]
+                })
+                .collect();
+            (name.clone(), track)
+        })
+        .collect();
+    let boxes = if settings.boxes {
+        let bounds = parallel_map(jobs.len(), threads, |j| {
+            let (scene, render) = scene_of(j);
+            part_bounds(scene, render).map_err(render_err)
+        })?;
+        let mut boxes: BTreeMap<String, Vec<Option<[i64; 4]>>> = BTreeMap::new();
+        for part in &model.parts {
+            if let Some(name) = part_box(part, settings) {
+                boxes.entry(name).or_insert_with(|| vec![None; jobs.len()]);
+            }
+        }
+        for (j, found) in bounds.iter().enumerate() {
+            for (index, part) in model.parts.iter().enumerate() {
+                let (Some(name), Some(Some(rect))) = (
+                    part_box(part, settings),
+                    found.get(index).map(|b| b.as_ref()),
+                ) else {
+                    continue;
+                };
+                let slot = &mut boxes.get_mut(&name).expect("every box name is listed")[j];
+                *slot = Some(match slot {
+                    Some(have) => union_rect(have, rect),
+                    None => *rect,
+                });
+            }
+        }
+        boxes.into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    let tracks = Tracks { points, boxes };
+    let sidecar = sidecar(model, settings, clips, &sheet, &base, &passes, &tracks);
     let mut images = BTreeMap::new();
     images.insert("color".to_owned(), sheet.image);
     for pass in &passes {
@@ -311,6 +361,22 @@ fn render_sheets(
         images,
         sidecar,
     })
+}
+
+/// Points and boxes of every frame of the sheet, in pixels from the scene origin before
+/// `scale`.
+struct Tracks {
+    points: Vec<(String, Vec<[f64; 3]>)>,
+    boxes: Vec<(String, Vec<Option<[i64; 4]>>)>,
+}
+
+/// The smallest rectangle around two `[x, y, width, height]` rectangles.
+fn union_rect(a: &[i64; 4], b: &[i64; 4]) -> [i64; 4] {
+    let left = a[0].min(b[0]);
+    let top = a[1].min(b[1]);
+    let right = (a[0] + a[2]).max(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+    [left, top, right - left, bottom - top]
 }
 
 fn model_clip_name(model: &Model, run: &Run) -> String {
@@ -390,6 +456,7 @@ fn sidecar(
     sheet: &SpriteSheet,
     base: &str,
     passes: &[&str],
+    tracks: &Tracks,
 ) -> Value {
     let run = &clips[0].run;
     let offsets: Vec<Value> = sheet
@@ -407,7 +474,7 @@ fn sidecar(
     let clip_list: Vec<Value> = clips
         .iter()
         .map(|clip| {
-            let entry = json!({
+            let mut entry = json!({
                 "name": model_clip_name(model, &clip.run),
                 "first": first,
                 "frame_count": clip.run.times.len(),
@@ -415,6 +482,14 @@ fn sidecar(
                 "loop": clip.run.clip.is_some() && clip.run.options.looped,
                 "times": clip.run.times.iter().map(|&t| round_to(t, 1e6)).collect::<Vec<_>>(),
             });
+            if !clip.run.events.is_empty() {
+                entry["events"] = clip
+                    .run
+                    .events
+                    .iter()
+                    .map(|e| json!({"name": e.name, "time": round_to(e.time, 1e6), "frame": e.frame}))
+                    .collect();
+            }
             first += settings.views.len() * clip.run.times.len();
             entry
         })
@@ -474,6 +549,51 @@ fn sidecar(
         "frame_offsets": offsets,
         "files": Value::Object(files),
     });
+    let scale = f64::from(settings.scale);
+    let origin = sheet.origin.map(f64::from);
+    if !tracks.points.is_empty() {
+        let points: serde_json::Map<String, Value> = tracks
+            .points
+            .iter()
+            .map(|(name, track)| {
+                let list: Vec<Value> = track
+                    .iter()
+                    .map(|p| {
+                        json!([
+                            round_to(origin[0] + p[0] * scale, 100.0),
+                            round_to(origin[1] + p[1] * scale, 100.0),
+                            round_to(p[2] * scale, 100.0),
+                        ])
+                    })
+                    .collect();
+                (name.clone(), Value::Array(list))
+            })
+            .collect();
+        sidecar["points"] = Value::Object(points);
+    }
+    if !tracks.boxes.is_empty() {
+        let width = i64::from(settings.scale);
+        let boxes: serde_json::Map<String, Value> = tracks
+            .boxes
+            .iter()
+            .map(|(name, track)| {
+                let list: Vec<Value> = track
+                    .iter()
+                    .map(|b| match b {
+                        Some(b) => json!([
+                            i64::from(sheet.origin[0]) + b[0] * width,
+                            i64::from(sheet.origin[1]) + b[1] * width,
+                            b[2] * width,
+                            b[3] * width,
+                        ]),
+                        None => Value::Null,
+                    })
+                    .collect();
+                (name.clone(), Value::Array(list))
+            })
+            .collect();
+        sidecar["boxes"] = Value::Object(boxes);
+    }
     if passes.contains(&"normal") {
         sidecar["normal_space"] = serde_json::to_value(settings.render.normal_space).unwrap();
     }

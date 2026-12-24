@@ -67,10 +67,72 @@ impl Default for RoleSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PartSettings {
     pub strike: bool,
+    /// The hit box the part belongs to; empty for none (see `docs/game-data.md`).
+    #[serde(rename = "box", skip_serializing_if = "Option::is_none")]
+    pub box_name: Option<String>,
+}
+
+/// A named point that follows a node of the model: the node's name, or the name with an
+/// offset in the node's own axes and units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointSettings {
+    pub node: String,
+    pub offset: [f64; 3],
+}
+
+impl Serialize for PointSettings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        if self.offset == [0.0; 3] {
+            return serializer.serialize_str(&self.node);
+        }
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("node", &self.node)?;
+        map.serialize_entry("offset", &self.offset)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PointSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+        struct Form;
+        impl<'de> Visitor<'de> for Form {
+            type Value = PointSettings;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a node name, or an object with node and offset")
+            }
+
+            fn visit_str<E: Error>(self, node: &str) -> Result<PointSettings, E> {
+                Ok(PointSettings {
+                    node: node.to_owned(),
+                    offset: [0.0; 3],
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PointSettings, A::Error> {
+                let mut node: Option<String> = None;
+                let mut offset = [0.0; 3];
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "node" => node = Some(map.next_value()?),
+                        "offset" => offset = map.next_value()?,
+                        _ => return Err(A::Error::unknown_field(&key, &["node", "offset"])),
+                    }
+                }
+                Ok(PointSettings {
+                    node: node.ok_or_else(|| A::Error::missing_field("node"))?,
+                    offset,
+                })
+            }
+        }
+        deserializer.deserialize_any(Form)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +144,9 @@ pub struct ClipSettings {
     pub looped: bool,
     pub in_place: bool,
     pub max_frames: usize,
+    /// Moments of the clip in seconds, by name; `null` takes away an event of the model.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, Option<f64>>,
 }
 
 impl Default for ClipSettings {
@@ -92,6 +157,7 @@ impl Default for ClipSettings {
             looped: true,
             in_place: true,
             max_frames: 240,
+            events: BTreeMap::new(),
         }
     }
 }
@@ -112,6 +178,12 @@ pub struct ModelSettings {
     pub roles: RoleSettings,
     /// By node name (or part ID).
     pub parts: BTreeMap<String, PartSettings>,
+    /// Named points that follow a node, by name; `null` takes away a point of the model.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub points: BTreeMap<String, Option<PointSettings>>,
+    /// Whether the sidecar holds hit boxes.
+    #[serde(skip_serializing_if = "is_false")]
+    pub boxes: bool,
     pub clips: Vec<ClipSettings>,
     /// Camera `rotation_steps` of each row of the sheet.
     pub views: Vec<u8>,
@@ -143,6 +215,8 @@ impl Default for ModelSettings {
             topology: TopologyMode::SolidFallback,
             roles: RoleSettings::default(),
             parts: BTreeMap::new(),
+            points: BTreeMap::new(),
+            boxes: false,
             clips: Vec::new(),
             views: vec![0],
             directions: 0,
@@ -171,6 +245,10 @@ pub fn pass_suffix(pass: &str) -> &'static str {
 
 fn is_zero(value: &u8) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_default_sheet(sheet: &SheetOptions) -> bool {
@@ -246,7 +324,36 @@ impl ModelSettings {
                 )));
             }
         }
+        for (name, point) in &self.points {
+            if name.is_empty() {
+                return Err(bad("points: a point's name must not be empty"));
+            }
+            if let Some(point) = point {
+                if point.node.is_empty() {
+                    return Err(bad(format!("points.{name}: node must not be empty")));
+                }
+                if point.offset.iter().any(|v| !v.is_finite()) {
+                    return Err(bad(format!(
+                        "points.{name}: offset must be three finite numbers"
+                    )));
+                }
+            }
+        }
         for clip in &self.clips {
+            for (name, time) in &clip.events {
+                if name.is_empty() {
+                    return Err(bad(format!(
+                        "clip {:?}: an event's name must not be empty",
+                        clip.name
+                    )));
+                }
+                if time.is_some_and(|t| !t.is_finite()) {
+                    return Err(bad(format!(
+                        "clip {:?}: the time of event {name:?} must be a finite number of seconds",
+                        clip.name
+                    )));
+                }
+            }
             if !(1..=60).contains(&clip.fps) {
                 return Err(bad(format!(
                     "clip {:?}: fps must be between 1 and 60",

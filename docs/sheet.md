@@ -25,6 +25,7 @@ All numbers are pixels of the written image, after `scale`.
 | `rows` | One entry per view: `row`, `name` (2), `camera`, `rotation_steps`, and `turn` for 4, 8 or 16 directions |
 | `frame_count`, `fps`, `loop`, `times` | Those of the first clip |
 | `frame_offsets` | Per frame, how far into its cell the drawn image starts |
+| `points`, `boxes` | Where named points and hit boxes are in every frame, if asked for; see [game-data.md](game-data.md) |
 | `scale`, `size_tiles`, `grid` | How it was rendered |
 
 ## Clips and the order of frames
@@ -38,7 +39,7 @@ All numbers are pixels of the written image, after `scale`.
 
 `frames` lists the first clip's frames, then the second's, and so on. Within a clip come all frames of
 the first view, then all of the second. Frame `f` of view `r` of a clip is `frames[first + r * frame_count + f]`.
-A still is one clip named `still` with one frame.
+A still is one clip named `still` with one frame. A clip with [events](game-data.md#events) also has `events`.
 
 In the image, each view of each clip starts on a new line of cells, and a view with more frames
 than `columns` goes on in the next line.

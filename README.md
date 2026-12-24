@@ -135,7 +135,9 @@ cargo run -p voxelsplat-cli -- model trap.glb --settings trap.settings.json -o s
 ```
 
 Settings (facing, size, roles, strike parts, clips, views, passes and the render
-look) and the conventions for models made in Blender are in `docs/model.md`.
+look) and the conventions for models made in Blender are in `docs/model.md`. The sidecar can
+also give the game named points (a hand or a muzzle) for every frame, events of a clip and
+hit boxes, all worked out from the model; see `docs/game-data.md`.
 
 ## In Godot
 
