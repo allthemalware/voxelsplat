@@ -21,6 +21,12 @@ func _init() -> void:
 			check_night()
 			check_plain()
 			check_model("res://art/loose.gltf", {"voxels_per_tile": 8}, true, true)
+			check_model("res://art/layers.glb", {
+				"voxels_per_tile": 8,
+				"passes": ["shadow", "roles"],
+				"shadow": {"to": [0.5, 0.25]},
+				"parts": {"Blade": {"layer": "blade"}},
+			}, true, true)
 			check_model("res://art/two.glb", {"voxels_per_tile": 8}, true, false)
 			expect(load("res://art/scene.glb") is PackedScene, "a model without the importer stays a scene")
 		"palette":
@@ -125,6 +131,64 @@ func check_game_data(what: String, frames: SpriteFrames, animation: Dictionary, 
 		expect(frames.get_meta("events")[animation["name"]] == animation["events"], what + ": events")
 
 
+# Layers are sprites of their own that lie over the model's.
+func check_layers(what: String, frames: SpriteFrames, sheets: Array, lighting: bool) -> void:
+	check_extras(what, frames, frames, sheets, func(sheet: Dictionary) -> Dictionary: return sheet["images"])
+	var names: Array = sheets[0]["layers"].keys()
+	expect(names == (["blade"] if what.ends_with("layers.glb") else []), "%s: layers %s" % [what, names])
+	expect(frames.has_meta("layers") != names.is_empty(), what + ": layers only where the model has some")
+	for layer: String in names:
+		var sprites := frames.get_meta("layers")[layer] as SpriteFrames
+		var images := func(sheet: Dictionary) -> Dictionary: return sheet["layers"][layer]
+		var place := "%s layer %s" % [what, layer]
+		check_over(place, frames, sprites, sheets, images, "color")
+		check_extras(place, frames, sprites, sheets, images)
+		for sheet in sheets:
+			var maps := sheet_images(sprites.get_frame_texture(sheet["animations"][0]["name"], 0))
+			for n in [1, 2]:
+				if not lighting:
+					expect(maps[n] == null, place + ": no light maps")
+				else:
+					var direct: Image = images.call(sheet)[["", "normal", "specular"][n]]
+					expect(maps[n] != null and maps[n].get_data() == direct.get_data(), place + ": light maps")
+
+
+# The shadow and the role images, only where they are asked for.
+func check_extras(what: String, frames: SpriteFrames, sprites: SpriteFrames, sheets: Array, images: Callable) -> void:
+	var made: Dictionary = images.call(sheets[0])
+	for kind in ["shadow", "roles"]:
+		expect(made.has(kind) == what.contains("layers.glb"), "%s: %s is rendered if asked for" % [what, kind])
+		expect(sprites.has_meta(kind) == made.has(kind), "%s: %s if asked for" % [what, kind])
+	expect(sprites.has_meta("role_numbers") == made.has("roles"), what + ": role numbers with the roles")
+	if sprites.has_meta("shadow"):
+		check_over(what + " shadow", frames, sprites.get_meta("shadow"), sheets, images, "shadow")
+	if sprites.has_meta("roles"):
+		for sheet in sheets:
+			for animation in sheet["animations"]:
+				var texture := sprites.get_meta("roles")[animation["name"]] as Texture2D
+				expect(texture.get_image().get_data() == images.call(sheet)["roles"].get_data(), what + ": role image")
+			for role in sheet["sidecar"]["roles"]:
+				expect(sprites.get_meta("role_numbers")[role["name"]] == int(role["number"]), "%s: %s" % [what, role])
+
+
+# Sprites that show another image of the same sheets, with every frame in the same place.
+func check_over(what: String, frames: SpriteFrames, sprites: SpriteFrames, sheets: Array, images: Callable, kind: String) -> void:
+	expect(sprites.get_animation_names() == frames.get_animation_names(), what + ": the same animations")
+	expect(sprites.get_meta("origin") == frames.get_meta("origin"), what + ": the same origin")
+	for sheet in sheets:
+		for animation in sheet["animations"]:
+			var name: String = animation["name"]
+			expect(sprites.get_animation_speed(name) == frames.get_animation_speed(name), what + ": the same speed")
+			expect(sprites.get_animation_loop(name) == frames.get_animation_loop(name), what + ": loops alike")
+			expect(sprites.get_frame_count(name) == frames.get_frame_count(name), what + ": as many frames")
+			for i in frames.get_frame_count(name):
+				var below := frames.get_frame_texture(name, i) as AtlasTexture
+				var above := sprites.get_frame_texture(name, i) as AtlasTexture
+				expect(above.region == below.region and above.margin == below.margin, "%s: frame %d lies over the sprite" % [what, i])
+			var image: Image = sheet_images(sprites.get_frame_texture(name, 0))[0]
+			expect(image.get_data() == images.call(sheet)[kind].get_data(), what + ": same pixels as a direct render")
+
+
 # Compares an imported model with a direct render.
 func check_model(path: String, settings: Dictionary, lighting: bool, centered: bool) -> SpriteFrames:
 	var frames := load(path) as SpriteFrames
@@ -133,7 +197,7 @@ func check_model(path: String, settings: Dictionary, lighting: bool, centered: b
 		return null
 	var wanted := settings.duplicate(true)
 	if lighting:
-		wanted["passes"] = ["normal", "specular"]
+		wanted["passes"] = wanted.get("passes", []) + ["normal", "specular"]
 		wanted["render"] = wanted.get("render", {})
 		wanted["render"]["normal_space"] = "screen"
 	wanted["sheet"] = wanted.get("sheet", {})
@@ -188,4 +252,5 @@ func check_model(path: String, settings: Dictionary, lighting: bool, centered: b
 					var same: bool = images[n].get_data() == sheet["images"][passes[n]].get_data()
 					expect(same, "%s: same %s pixels as a direct render" % [path, passes[n]])
 	expect(Array(frames.get_animation_names()).size() == names.size(), "%s: only %s, not %s" % [path, names, frames.get_animation_names()])
+	check_layers(path, frames, sheets, lighting)
 	return frames

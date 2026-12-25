@@ -101,14 +101,29 @@ fn relight_images(
     image_of(&out)
 }
 
+/// A dictionary from pass to `Image`.
+fn images_of(
+    set: &std::collections::BTreeMap<String, voxelsplat_model::Rgba>,
+) -> Result<VarDictionary, String> {
+    let mut images = VarDictionary::new();
+    for (pass, sheet) in set {
+        images.set(
+            &GString::from(pass.as_str()).to_variant(),
+            &image_of(sheet)?.to_variant(),
+        );
+    }
+    Ok(images)
+}
+
 fn results_to_array(sheets: &[ClipSheets]) -> Result<Array<VarDictionary>, String> {
     let mut out = Array::new();
     for clip in sheets {
-        let mut images = VarDictionary::new();
-        for (pass, sheet) in &clip.images {
-            images.set(
-                &GString::from(pass.as_str()).to_variant(),
-                &image_of(sheet)?.to_variant(),
+        let images = images_of(&clip.images)?;
+        let mut layers = VarDictionary::new();
+        for (layer, set) in &clip.layers {
+            layers.set(
+                &GString::from(layer.as_str()).to_variant(),
+                &images_of(set)?.to_variant(),
             );
         }
         let mut entry = VarDictionary::new();
@@ -121,6 +136,7 @@ fn results_to_array(sheets: &[ClipSheets]) -> Result<Array<VarDictionary>, Strin
             &GString::from(clip.base.as_str()).to_variant(),
         );
         entry.set(&"images".to_variant(), &images.to_variant());
+        entry.set(&"layers".to_variant(), &layers.to_variant());
         entry.set(&"sidecar".to_variant(), &json_to_variant(&clip.sidecar));
         let mut animations = VarArray::new();
         for a in animations_of(&clip.sidecar, &clip.base)? {

@@ -73,6 +73,10 @@ Each result entry is
  "animations": [{"name": "swing", "frames": PackedInt32Array, "fps": 12.0, "loop": true}]}
 ```
 
+`layers` maps each [layer](layers.md) of the model to a dictionary of its images, built like `images`
+(`color`, and the same passes). It is empty if the model has no layers. The same goes for what
+`VoxelSplatBaker.bake` returns.
+
 `animations` lists what to play from the sheet, named as in [export.md](export.md#animation-names).
 `frames` are indexes into the sidecar's `frames`.
 

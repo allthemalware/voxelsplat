@@ -48,35 +48,40 @@ pub fn files_for(
     formats: &[Format],
     image: &dyn Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let sheet = Sheet::from_json(json, stem).map_err(|e| e.to_string())?;
+    let main = Sheet::from_json(json, stem).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
-    // The sheet's image, read when the first file is cut from it.
-    let mut source = None;
-    for &format in formats {
-        for file in export(&sheet, format).map_err(|e| e.to_string())? {
-            match file.content {
-                Content::Text(text) => files.push((file.name, text.into_bytes())),
-                Content::Image(plan) => {
-                    if plan.source != "color" {
-                        return Err(format!(
-                            "{}: no {} image to cut from",
-                            file.name, plan.source
-                        ));
+    let mut sheets = vec![main.clone()];
+    sheets.extend(main.companions());
+    for sheet in &sheets {
+        // The sheet's image, read when the first file is cut from it.
+        let mut source = None;
+        for &format in formats {
+            for file in export(sheet, format).map_err(|e| e.to_string())? {
+                match file.content {
+                    Content::Text(text) => files.push((file.name, text.into_bytes())),
+                    Content::Image(plan) => {
+                        if plan.source != "color" {
+                            return Err(format!(
+                                "{}: no {} image to cut from",
+                                file.name, plan.source
+                            ));
+                        }
+                        let source = match &mut source {
+                            Some(source) => source,
+                            none => none.insert(decode(&sheet.image, image)?),
+                        };
+                        let (w, h, rgba) = plan
+                            .draw(sheet, source.width, source.height, &source.rgba)
+                            .map_err(|e| format!("{}: {e}", sheet.image))?;
+                        let out = voxelsplat_core::render::Image {
+                            width: w,
+                            height: h,
+                            rgba,
+                        };
+                        let bytes =
+                            png_io::encode(&out).map_err(|e| format!("{}: {e}", file.name))?;
+                        files.push((file.name, bytes));
                     }
-                    let source = match &mut source {
-                        Some(source) => source,
-                        none => none.insert(decode(&sheet.image, image)?),
-                    };
-                    let (w, h, rgba) = plan
-                        .draw(&sheet, source.width, source.height, &source.rgba)
-                        .map_err(|e| format!("{}: {e}", sheet.image))?;
-                    let out = voxelsplat_core::render::Image {
-                        width: w,
-                        height: h,
-                        rgba,
-                    };
-                    let bytes = png_io::encode(&out).map_err(|e| format!("{}: {e}", file.name))?;
-                    files.push((file.name, bytes));
                 }
             }
         }

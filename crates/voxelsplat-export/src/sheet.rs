@@ -52,6 +52,9 @@ pub struct Sheet {
     pub points: BTreeMap<String, Vec<[f64; 3]>>,
     /// Hit boxes by name: one `[x, y, w, h]` or `None` for every entry of `frames`.
     pub boxes: BTreeMap<String, Vec<Option<[i64; 4]>>>,
+    /// The images besides the main one, in the order `companions` gives them: stem, colour
+    /// image and normal map.
+    extras: Vec<(String, String, Option<String>)>,
 }
 
 fn field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
@@ -395,6 +398,54 @@ fn read_frames(
     }
 }
 
+type Extras = Vec<(String, String, Option<String>)>;
+
+fn read_extras(
+    o: &Map<String, Value>,
+    files: Option<&Map<String, Value>>,
+    stem: &str,
+) -> Result<Extras, ExportError> {
+    let mut out: Extras = Vec::new();
+    if let Some(files) = files {
+        if let Some(image) = text(files, "shadow")? {
+            out.push((format!("{stem}_shadow"), image, None));
+        }
+    }
+    let layers = match field(o, "layers") {
+        None => return Ok(out),
+        Some(Value::Object(layers)) => layers,
+        Some(other) => {
+            return Err(err(format!("layers must be an object, not {other}")));
+        }
+    };
+    let mut names: Vec<&String> = layers.keys().collect();
+    names.sort();
+    for name in names {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+            return Err(err(format!(
+                "layers: the name {name:?} must consist of letters, digits and -"
+            )));
+        }
+        let Value::Object(images) = &layers[name] else {
+            return Err(err(format!(
+                "layers.{name} must be an object, not {}",
+                layers[name]
+            )));
+        };
+        let wrap = |e: ExportError| err(format!("layers.{name}: {e}"));
+        let colour = text(images, "color")
+            .map_err(wrap)?
+            .ok_or_else(|| err(format!("layers.{name}.color is missing")))?;
+        let normal = text(images, "normal").map_err(wrap)?;
+        let shadow = text(images, "shadow").map_err(wrap)?;
+        out.push((format!("{stem}_{name}"), colour, normal));
+        if let Some(shadow) = shadow {
+            out.push((format!("{stem}_{name}_shadow"), shadow, None));
+        }
+    }
+    Ok(out)
+}
+
 impl Sheet {
     /// Reads a sheet's JSON. `stem` is the file's name without `.json`: it names the written
     /// files, the clip of a sheet that has none and the image of one that names none.
@@ -503,7 +554,9 @@ impl Sheet {
 
         let points = read_points(&o, frames.len())?;
         let boxes = read_boxes(&o, frames.len())?;
+        let extras = read_extras(&o, files, stem)?;
         let sheet = Sheet {
+            extras,
             stem: stem.to_owned(),
             image,
             normal,
@@ -529,6 +582,21 @@ impl Sheet {
             }
         }
         Ok(sheet)
+    }
+
+    /// Sheets for the shadow, then for each layer in order of its name the layer and its shadow.
+    /// They share everything but the images with this sheet and have no companions of their own.
+    pub fn companions(&self) -> Vec<Sheet> {
+        self.extras
+            .iter()
+            .map(|(stem, image, normal)| Sheet {
+                stem: stem.clone(),
+                image: image.clone(),
+                normal: normal.clone(),
+                extras: Vec::new(),
+                ..self.clone()
+            })
+            .collect()
     }
 
     /// The normal map if a 2D light can use it.

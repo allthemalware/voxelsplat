@@ -59,6 +59,26 @@ $Fox.offset = -$Fox.sprite_frames.get_meta("origin")
 - [Points, events and hit boxes](game-data.md), if the settings or the model name any, as `get_meta("points")`, `get_meta("events")` and
   `get_meta("boxes")`. They work as [described for the exported files](export.md#godot), and their positions count from the same corner as `origin`.
 
+- [Layers](layers.md), if the settings or the model name any, as `get_meta("layers")`: a `SpriteFrames` for each, with the same animations and
+  frames. Show a layer with an `AnimatedSprite2D` below the character's, and connect the character's signals `frame_changed` and
+  `animation_changed`:
+
+```gdscript
+func _ready() -> void:
+    $Mage/Weapon.sprite_frames = $Mage.sprite_frames.get_meta("layers")["weapon"]
+
+func _on_mage_changed() -> void:
+    $Mage/Weapon.animation = $Mage.animation
+    $Mage/Weapon.frame = $Mage.frame
+```
+
+- The [shadow](shadow-roles.md#shadow), if the settings have it in `passes`, as `get_meta("shadow")`: a `SpriteFrames` to show the same way, in a node
+  with `show_behind_parent` and a `modulate` like `Color(1, 1, 1, 0.4)`.
+- The images for [team colours](shadow-roles.md#team-colours), if the settings have `roles` in `passes`, as `get_meta("roles")`: a texture by
+  animation, for the shader's `roles`. `get_meta("role_numbers")` has the number of each role by name.
+
+The sprites of a layer have an `origin` and, if asked for, a `shadow`, `roles` and `role_numbers` of their own.
+
 For pixel art, set Project Settings > Rendering > Textures > Default Texture Filter to **Nearest**.
 
 ## Leaving the addon out of your game

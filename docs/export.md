@@ -25,6 +25,10 @@ code, but have not been opened in them yet. Please report what doesn't work.
 
 Any [sheet file](sheet.md) works, also format 1 and those of the Blender extension.
 
+[Layers](layers.md) and [shadows](shadow-roles.md#shadow) get files of their own, named after their image: `mage_Walk_weapon.tres` for the layer
+`weapon`, `mage_Walk_shadow.tres` for the shadow and `mage_Walk_weapon_shadow.tres` for the layer's. Animations, frames and origin are the
+same as in the sheet's own files, so sprites that play the same animation at the same frame lie exactly over each other.
+
 ## Animation names
 
 One animation is one view of one clip. With one view it is named after the clip, `Walk`. With several the view's

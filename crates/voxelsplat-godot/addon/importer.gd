@@ -113,10 +113,8 @@ func plain_path(path: String) -> String:
 
 
 # One animation per entry of the sheets' animations. Frames share the textures of their sheet.
+# Layers and the shadow become sprites of their own in the metadata, with the same animations and frames.
 func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
-	var frames := SpriteFrames.new()
-	if frames.has_animation(&"default"):
-		frames.remove_animation(&"default")
 	# How far any frame reaches from the ground point: left and up, right and down. Clips have frames of
 	# different sizes; padded to these, the ground point is the same in all of them.
 	var before := Vector2.ZERO
@@ -130,14 +128,75 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 	if centered:
 		before = Vector2(maxf(before.x, after.x), maxf(before.y, after.y))
 		after = before
-	var points := {}
-	var events := {}
-	var boxes := {}
+	var data := new_data()
+	var main := func(sheet: Dictionary) -> Dictionary: return sheet["images"]
+	var frames := sprites(sheets, main, lighting, before, after, data)
+	# Metadata only where some animation has data of that kind.
+	for kind in ["points", "events", "boxes"]:
+		var any := false
+		for animation in data[kind]:
+			any = any or not data[kind][animation].is_empty()
+		if any:
+			frames.set_meta(kind, data[kind])
+	extras(frames, sheets, main, before, after)
+	var names := {}
 	for sheet in sheets:
+		for layer in sheet.get("layers", {}):
+			names[layer] = true
+	var layers := {}
+	var sorted := names.keys()
+	sorted.sort()
+	for layer: String in sorted:
+		var pick := func(sheet: Dictionary) -> Dictionary: return sheet["layers"].get(layer, {})
+		var own := sprites(sheets, pick, lighting, before, after, new_data())
+		extras(own, sheets, pick, before, after)
+		layers[layer] = own
+	if not layers.is_empty():
+		frames.set_meta("layers", layers)
+	return frames
+
+
+func new_data() -> Dictionary:
+	return {"points": {}, "events": {}, "boxes": {}}
+
+
+# The shadow, roles and role numbers of one set of images, as metadata of its sprites.
+func extras(frames: SpriteFrames, sheets: Array, pick: Callable, before: Vector2, after: Vector2) -> void:
+	var shadows := func(sheet: Dictionary) -> Dictionary:
+		var images: Dictionary = pick.call(sheet)
+		return {"color": images["shadow"]} if images.has("shadow") else {}
+	if not shadows.call(sheets[0]).is_empty():
+		frames.set_meta("shadow", sprites(sheets, shadows, false, before, after, new_data()))
+	var roles := {}
+	var numbers := {}
+	for sheet in sheets:
+		var images: Dictionary = pick.call(sheet)
+		if not images.has("roles"):
+			continue
+		var texture := ImageTexture.create_from_image(images["roles"])
+		for animation in sheet["animations"]:
+			roles[animation["name"]] = texture
+		for role in sheet["sidecar"].get("roles", []):
+			numbers[role["name"]] = int(role["number"])
+	if not roles.is_empty():
+		frames.set_meta("roles", roles)
+		frames.set_meta("role_numbers", numbers)
+
+
+# The sprites of one image of every sheet, which `pick` takes from a sheet; a sheet whose image has no
+# `color` gets no frames. Points, events and boxes are added to `data`.
+func sprites(sheets: Array, pick: Callable, lighting: bool, before: Vector2, after: Vector2, data: Dictionary) -> SpriteFrames:
+	var frames := SpriteFrames.new()
+	if frames.has_animation(&"default"):
+		frames.remove_animation(&"default")
+	for sheet in sheets:
+		var images: Dictionary = pick.call(sheet)
+		if not images.has("color"):
+			continue
 		var side: Dictionary = sheet["sidecar"]
 		var size := pair(side["frame_size"])
 		var origin := pair(side["origin"])
-		var atlas := sheet_texture(sheet["images"], lighting)
+		var atlas := sheet_texture(images, lighting)
 		var margin := Rect2(before - origin, before + after - size)
 		for animation in sheet["animations"]:
 			var title := StringName(animation["name"])
@@ -147,8 +206,8 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 				for p in animation["points"][point]:
 					list.append(p + Vector3(margin.position.x, margin.position.y, 0.0))
 				moved[point] = list
-			points[animation["name"]] = moved
-			events[animation["name"]] = animation["events"]
+			data["points"][animation["name"]] = moved
+			data["events"][animation["name"]] = animation["events"]
 			var shifted := {}
 			for box in animation["boxes"]:
 				var list := []
@@ -158,7 +217,7 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 						rect.position += margin.position
 					list.append(rect)
 				shifted[box] = list
-			boxes[animation["name"]] = shifted
+			data["boxes"][animation["name"]] = shifted
 			frames.add_animation(title)
 			frames.set_animation_speed(title, float(animation["fps"]))
 			frames.set_animation_loop(title, bool(animation["loop"]))
@@ -170,13 +229,6 @@ func build(sheets: Array, lighting: bool, centered: bool) -> SpriteFrames:
 				texture.margin = margin
 				frames.add_frame(title, texture, 1.0)
 	frames.set_meta("origin", before)
-	# Metadata only where some animation has data of that kind.
-	for entry in [["points", points], ["events", events], ["boxes", boxes]]:
-		var any := false
-		for animation in entry[1]:
-			any = any or not entry[1][animation].is_empty()
-		if any:
-			frames.set_meta(entry[0], entry[1])
 	return frames
 
 

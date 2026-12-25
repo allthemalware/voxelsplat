@@ -19,5 +19,13 @@ func _ready() -> void:
 			problems.append("the sheet is empty")
 		if sheet.normal_texture == null:
 			problems.append("no normal map")
+	var layered: SpriteFrames = $Layers.sprite_frames
+	var blade: SpriteFrames = layered.get_meta("layers")["blade"]
+	for sprites: SpriteFrames in [blade, layered.get_meta("shadow"), blade.get_meta("shadow")]:
+		var texture := sprites.get_frame_texture(&"swing", 0) as AtlasTexture
+		if texture == null or texture.atlas.get_image() == null and not texture.atlas is CanvasTexture:
+			problems.append("a layer or shadow is empty")
+	if layered.get_meta("roles")["swing"].get_image() == null:
+		problems.append("no role image")
 	print("GAME ok" if problems.is_empty() else "GAME " + ", ".join(problems))
 	get_tree().quit()

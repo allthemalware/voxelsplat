@@ -39,7 +39,7 @@ sprites() {
 }
 
 model="$root/fixtures/models/rigid_trap.glb"
-for name in trap night plain scene; do cp "$model" "$project/art/$name.glb"; done
+for name in trap night plain layers scene; do cp "$model" "$project/art/$name.glb"; done
 # loose.gltf keeps its buffer in another file; two.glb has a second clip, which turns the base and so needs
 # larger frames.
 python3 -I - "$model" "$project/art" <<'PY'
@@ -85,6 +85,8 @@ sprites art/trap.glb 'profile="res://game.json"' \
     'settings="{\"sheet\": {\"spacing\": 2}, \"boxes\": true, \"points\": {\"hub\": \"Blade\"}}"'
 sprites art/night.glb 'profile="res://game.json"' 'variant="night"' 'lighting=false' 'centered=false'
 sprites art/plain.glb
+sprites art/layers.glb \
+    'settings="{\"voxels_per_tile\": 8, \"passes\": [\"shadow\", \"roles\"], \"shadow\": {\"to\": [0.5, 0.25]}, \"parts\": {\"Blade\": {\"layer\": \"blade\"}}}"'
 sprites art/two.glb 'settings="{\"voxels_per_tile\": 8}"' 'centered=false'
 sprites art/loose.gltf 'settings="{\"voxels_per_tile\": 8}"'
 
@@ -99,10 +101,11 @@ run/main_scene="res://game.tscn"
 enabled=PackedStringArray("res://addons/voxelsplat/plugin.cfg")
 PROJ
 cat >"$project/game.tscn" <<'SCENE'
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="SpriteFrames" path="res://art/trap.glb" id="1"]
 [ext_resource type="Script" path="res://sprites_game.gd" id="2"]
+[ext_resource type="SpriteFrames" path="res://art/layers.glb" id="3"]
 
 [node name="Game" type="Node2D"]
 script = ExtResource("2")
@@ -110,6 +113,10 @@ script = ExtResource("2")
 [node name="Trap" type="AnimatedSprite2D" parent="."]
 sprite_frames = ExtResource("1")
 animation = &"swing_front_right"
+
+[node name="Layers" type="AnimatedSprite2D" parent="."]
+sprite_frames = ExtResource("3")
+animation = &"swing"
 SCENE
 
 import() {
